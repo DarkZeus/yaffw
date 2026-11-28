@@ -97,6 +97,7 @@ type TrackDescriptor = {
 	};
 	packetDurationsMaySpanGaps: boolean;
 	preRollSeconds: number;
+	timeResolution?: number;
 	track: InputAudioTrack | null;
 	trackIndex: number;
 	trackEndSeconds: number;
@@ -477,6 +478,7 @@ class TrackWindowCursor {
 		return (this.packetTimelineValue ??= new AudioPacketTimeline({
 			packetDurationsMaySpanGaps: this.descriptor.packetDurationsMaySpanGaps,
 			sampleRate: this.descriptor.format.sampleRate,
+			timeResolution: this.descriptor.timeResolution,
 		}));
 	}
 
@@ -1002,6 +1004,7 @@ async function describeTrack(
 			numberOfChannels,
 			preRollSeconds,
 			sampleRate,
+			timeResolution,
 			trackEndSeconds,
 		] = await Promise.all([
 			track.canDecode(),
@@ -1010,6 +1013,9 @@ async function describeTrack(
 			track.getNumberOfChannels(),
 			track.getPreRollDuration(),
 			track.getSampleRate(),
+			typeof track.getTimeResolution === "function"
+				? track.getTimeResolution()
+				: undefined,
 			track.computeDuration(),
 		]);
 		validateTrackFormat(numberOfChannels, sampleRate);
@@ -1027,6 +1033,7 @@ async function describeTrack(
 			format: { numberOfChannels, sampleRate },
 			packetDurationsMaySpanGaps: audioPacketDurationsMaySpanGaps(codec),
 			preRollSeconds: preRollSeconds ?? 0,
+			timeResolution,
 			track,
 			trackEndSeconds,
 			trackId,

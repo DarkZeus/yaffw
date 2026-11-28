@@ -11,6 +11,13 @@ export type AudioPacketTimelineOptions = {
 	 */
 	packetDurationsMaySpanGaps: boolean;
 	sampleRate: number;
+	/**
+	 * Container timestamp ticks per second (e.g. 1000 for 1 ms Matroska ticks).
+	 * When coarser than `sampleRate`, packet timestamps are quantized to
+	 * `1 / timeResolution` while codec default durations are exact, producing
+	 * sub-tick apparent gaps at cluster boundaries.
+	 */
+	timeResolution?: number;
 };
 
 /**
@@ -111,7 +118,13 @@ export class AudioPacketTimeline {
 		}
 
 		const gaps: AudioPacketRange[] = [];
-		const toleranceSeconds = 2 / this.options.sampleRate;
+		const effectiveResolution =
+			this.options.timeResolution !== undefined &&
+			Number.isFinite(this.options.timeResolution) &&
+			this.options.timeResolution > 0
+				? Math.min(this.options.sampleRate, this.options.timeResolution)
+				: this.options.sampleRate;
+		const toleranceSeconds = 2 / effectiveResolution;
 		let previousEndSeconds: number | null = null;
 
 		for (const range of this.presentedRanges()) {

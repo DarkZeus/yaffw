@@ -8,6 +8,55 @@ type PreviewSource = {
 	canResyncTo?: ReturnType<typeof createMsePreview>["canResyncTo"];
 };
 
+const ISOBMFF_LEADING_BOX_TYPES = new Set([
+	"free",
+	"mdat",
+	"moov",
+	"skip",
+	"wide",
+]);
+
+/**
+ * Checks whether the leading bytes of a file match an MP4 container rather than
+ * QuickTime (`qt  `) or another container such as Matroska/WebM. Prevents the
+ * MP4-only MSE worker from starting and swapping `<video src>` mid-playback on
+ * non-MP4 files that happen to carry AVC/AAC streams.
+ */
+export function isMp4ContainerHeader(bytes: Uint8Array): boolean {
+	if (bytes.byteLength < 8) {
+		return false;
+	}
+	const boxType = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+	if (boxType === "ftyp") {
+		if (bytes.byteLength < 12) {
+			return false;
+		}
+		const majorBrand = String.fromCharCode(
+			bytes[8],
+			bytes[9],
+			bytes[10],
+			bytes[11],
+		);
+		return majorBrand !== "qt  ";
+	}
+	return ISOBMFF_LEADING_BOX_TYPES.has(boxType);
+}
+
+async function isMp4Blob(file: Blob): Promise<boolean> {
+	if (typeof file.slice !== "function") {
+		return false;
+	}
+	const head = file.slice(0, 12);
+	if (typeof head.arrayBuffer !== "function") {
+		return false;
+	}
+	try {
+		return isMp4ContainerHeader(new Uint8Array(await head.arrayBuffer()));
+	} catch {
+		return false;
+	}
+}
+
 export function usePreviewVideoSource({
 	asset,
 	cleanupScope,
@@ -36,20 +85,6 @@ export function usePreviewVideoSource({
 		if (!video) return;
 		const nativeUrl = URL.createObjectURL(file);
 		let mse: ReturnType<typeof createMsePreview> | undefined;
-		if (
-			/^avc[13]\./i.test(codec ?? "") &&
-			(!includeAudio || !audioCodec || /^mp4a\.40\./i.test(audioCodec)) &&
-			typeof MediaSource !== "undefined" &&
-			typeof Worker !== "undefined" &&
-			MediaSource.isTypeSupported(`video/mp4; codecs="${codec}"`)
-		) {
-			try {
-				mse = createMsePreview({ file, includeAudio });
-			} catch {
-				// The original file URL is immediately available as a fallback.
-			}
-		}
-
 		let disposed = false;
 		function dispose() {
 			disposed = true;
@@ -57,17 +92,43 @@ export function usePreviewVideoSource({
 			URL.revokeObjectURL(nativeUrl);
 		}
 		const registration = cleanupScope?.registerCleanup(dispose);
-		if (!disposed) {
-			setPreview(
-				mse
-					? {
-							url: mse.url,
-							waitForFragment: mse.waitForFragment,
-							canResyncTo: mse.canResyncTo,
-						}
-					: { url: nativeUrl },
-			);
-			if (mse && video) {
+		const canUseMse =
+			/^avc[13]\./i.test(codec ?? "") &&
+			(!includeAudio || !audioCodec || /^mp4a\.40\./i.test(audioCodec)) &&
+			typeof MediaSource !== "undefined" &&
+			typeof Worker !== "undefined" &&
+			MediaSource.isTypeSupported(`video/mp4; codecs="${codec}"`);
+
+		const startNative = () => {
+			if (!disposed) {
+				setPreview({ url: nativeUrl });
+			}
+		};
+
+		if (!canUseMse) {
+			startNative();
+		} else {
+			void isMp4Blob(file).then((isMp4) => {
+				if (disposed) return;
+				if (!isMp4) {
+					startNative();
+					return;
+				}
+				try {
+					mse = createMsePreview({ file, includeAudio });
+				} catch {
+					startNative();
+					return;
+				}
+				if (disposed) {
+					mse.close();
+					return;
+				}
+				setPreview({
+					url: mse.url,
+					waitForFragment: mse.waitForFragment,
+					canResyncTo: mse.canResyncTo,
+				});
 				const fallback = (error: unknown) => {
 					if (disposed) return;
 					console.warn(
@@ -78,7 +139,7 @@ export function usePreviewVideoSource({
 					setPreview({ url: nativeUrl });
 				};
 				void mse.play(video).catch(fallback);
-			}
+			});
 		}
 		return registration?.dispose ?? dispose;
 	}, [audioCodec, cleanupScope, codec, file, includeAudio, video]);

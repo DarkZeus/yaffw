@@ -114,12 +114,18 @@ async function decodeWaveformLane({
 
 	// PCM decoders preserve input timestamps and derive duration from frame
 	// bytes. Unknown metadata duration must never turn those frames into gaps.
-	const needsTimestampProjection = audioPacketDurationsMaySpanGaps(
-		await track.getCodec(),
-	);
+	const [codec, trackSampleRate, timeResolution] = await Promise.all([
+		track.getCodec(),
+		track.getSampleRate(),
+		typeof track.getTimeResolution === "function"
+			? track.getTimeResolution()
+			: undefined,
+	]);
+	const needsTimestampProjection = audioPacketDurationsMaySpanGaps(codec);
 	const packetTimeline = new AudioPacketTimeline({
 		packetDurationsMaySpanGaps: needsTimestampProjection,
-		sampleRate: await track.getSampleRate(),
+		sampleRate: trackSampleRate,
+		timeResolution,
 	});
 	const timestampProjector = new DecodedAudioTimestampProjector(0);
 	const packetIterator = needsTimestampProjection

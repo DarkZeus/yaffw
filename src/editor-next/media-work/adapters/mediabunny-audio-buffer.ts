@@ -161,11 +161,16 @@ async function readAudioPacketTimeline({
 	silenceProven: boolean;
 	silentTailStart: number | null;
 }> {
+	const [codec, timeResolution] = await Promise.all([
+		track.getCodec(),
+		typeof track.getTimeResolution === "function"
+			? track.getTimeResolution()
+			: undefined,
+	]);
 	const timeline = new AudioPacketTimeline({
-		packetDurationsMaySpanGaps: audioPacketDurationsMaySpanGaps(
-			await track.getCodec(),
-		),
+		packetDurationsMaySpanGaps: audioPacketDurationsMaySpanGaps(codec),
 		sampleRate,
+		timeResolution,
 	});
 	const sink = new EncodedPacketSink(track);
 	let sawPacket = false;

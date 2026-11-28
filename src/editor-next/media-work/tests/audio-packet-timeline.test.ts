@@ -36,6 +36,59 @@ describe("AudioPacketTimeline", () => {
 		}
 	});
 
+	it("ignores sub-tick rounding jitter from Matroska DefaultDuration at cluster boundaries", () => {
+		const exactDuration = 1024 / 48_000;
+		const defaultDurationSeconds = 21_333_333 / 1_000_000_000;
+		const makeMatroskaTrack = (clusterOffset: number) =>
+			createTimeline(
+				true,
+				Array.from({ length: 470 }, (_, index) => {
+					const start = Math.floor(index * exactDuration * 1000) / 1000;
+					const next = Math.floor((index + 1) * exactDuration * 1000) / 1000;
+					const isClusterEnd = index > 0 && (index + clusterOffset) % 47 === 0;
+					return [
+						start,
+						isClusterEnd ? defaultDurationSeconds : next - start,
+					] as [number, number];
+				}),
+				1000,
+			);
+
+		const track0 = makeMatroskaTrack(0);
+		const track1 = makeMatroskaTrack(1);
+		expect(track0.gaps()).toEqual([]);
+		expect(track1.gaps()).toEqual([]);
+
+		// Both tracks must project identical timestamps despite staggered cluster boundaries.
+		const projector0 = new DecodedAudioTimestampProjector(2);
+		const projector1 = new DecodedAudioTimestampProjector(2);
+		for (let index = 93; index < 380; index++) {
+			const decodedTs = 1.941 + (index - 91) * exactDuration;
+			expect(projector0.project(decodedTs, exactDuration, track0)).toBeCloseTo(
+				projector1.project(decodedTs, exactDuration, track1),
+				9,
+			);
+		}
+	});
+
+	it("still detects real gaps on coarse-timescale Matroska tracks", () => {
+		const timeline = createTimeline(
+			true,
+			[
+				[0, 0.021],
+				[0.021, 21_333_333 / 1_000_000_000],
+				[0.142, 0.021],
+			],
+			1000,
+		);
+		expect(timeline.gaps()).toEqual([
+			{
+				startSeconds: expect.closeTo(0.021 + 21_333_333 / 1_000_000_000, 9),
+				endSeconds: 0.142,
+			},
+		]);
+	});
+
 	it("still detects a real gap after a zero-duration compressed packet", () => {
 		const timeline = createTimeline(true, [
 			[0, 0.02],
@@ -151,10 +204,12 @@ describe("AudioPacketTimeline", () => {
 function createTimeline(
 	packetDurationsMaySpanGaps: boolean,
 	packets: Array<[startSeconds: number, durationSeconds: number]>,
+	timeResolution?: number,
 ) {
 	const timeline = new AudioPacketTimeline({
 		packetDurationsMaySpanGaps,
 		sampleRate: 48_000,
+		timeResolution,
 	});
 	for (const [startSeconds, durationSeconds] of packets) {
 		timeline.add({ endSeconds: startSeconds + durationSeconds, startSeconds });
