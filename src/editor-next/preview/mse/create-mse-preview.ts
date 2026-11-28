@@ -1,3 +1,9 @@
+import {
+	type AppendedFragment,
+	hasUnbufferedPlaybackHole,
+	isTimeInBufferedRanges,
+	planMseVideoEviction,
+} from "./mse-buffer-policy";
 import MseFragmentWorker from "./mse-fragment.worker.js?worker";
 
 const MIB = 1024 * 1024;
@@ -21,6 +27,7 @@ type FragmentPart = {
 	initBytes: number;
 	mediaEnd: number;
 	packetCount: number;
+	startTime: number;
 };
 type FragmentParts = { video: FragmentPart; audio: FragmentPart | null };
 type WorkerResult = MediaIndex | FragmentParts;
@@ -45,9 +52,11 @@ export type MsePreviewStats = {
 
 export function createMsePreview({
 	file,
+	includeAudio = true,
 	verifyPackets = false,
 }: {
 	file: Blob;
+	includeAudio?: boolean;
 	verifyPackets?: boolean;
 }) {
 	const mediaSource = new MediaSource();
@@ -87,7 +96,7 @@ export function createMsePreview({
 			pendingRequest = { resolve, reject };
 			worker.postMessage(
 				message.type === "open"
-					? { ...message, file, verify: verifyPackets }
+					? { ...message, file, includeAudio, verify: verifyPackets }
 					: message,
 			);
 		});
@@ -110,7 +119,7 @@ export function createMsePreview({
 			player !== undefined &&
 			!player.seeking &&
 			player.readyState >= player.HAVE_FUTURE_DATA &&
-			contains(player.buffered, time, RESYNC_BUFFER_SECONDS)
+			isTimeInBufferedRanges(player.buffered, time, RESYNC_BUFFER_SECONDS)
 		);
 	}
 
@@ -131,9 +140,8 @@ export function createMsePreview({
 		if (!("fragments" in index)) throw new Error("Expected a media index.");
 		const { audioMime, videoMime, fragments, duration, videoDuration } = index;
 		const videoBuffer = mediaSource.addSourceBuffer(videoMime);
-		const audioBuffer = audioMime
-			? mediaSource.addSourceBuffer(audioMime)
-			: null;
+		const audioBuffer =
+			includeAudio && audioMime ? mediaSource.addSourceBuffer(audioMime) : null;
 		const buffers = audioBuffer ? [videoBuffer, audioBuffer] : [videoBuffer];
 		mediaSource.duration = duration;
 		stats.duration = duration;
@@ -143,7 +151,8 @@ export function createMsePreview({
 			(max, fragment) => Math.max(max, fragment.bytes),
 			0,
 		);
-		const appended = new Map<number, number>();
+		const appended = new Map<number, AppendedFragment>();
+		let videoBudget = VIDEO_BUFFER_BYTES;
 		let desiredSeek: number | null = null;
 		let nextIndex = 0;
 		let firstFragmentAfterSeek: number | null = null;
@@ -166,7 +175,8 @@ export function createMsePreview({
 				const position = video.currentTime;
 				if (
 					desiredSeek === null &&
-					(contains(video.buffered, position) || position >= duration)
+					(isTimeInBufferedRanges(video.buffered, position) ||
+						position >= duration)
 				)
 					return;
 				desiredSeek = position;
@@ -195,26 +205,27 @@ export function createMsePreview({
 		}
 
 		async function evict() {
-			let end = 0;
-			let bytesRemoved = 0;
 			// A paused seek at the boundary must be able to buffer the next
 			// fragment without consuming the guard interval through playback.
-			const guard =
+			const guardSeconds =
 				video.paused || video.readyState < video.HAVE_FUTURE_DATA ? 0 : 0.045;
-			for (const [position, bytes] of appended) {
-				const boundary = fragmentEnd(position);
-				// Keep the current group, including the decode dependencies of its B-frames.
-				if (position >= nextIndex || boundary + guard > video.currentTime)
-					break;
-				appended.delete(position);
-				bytesRemoved += bytes;
-				end = boundary;
-			}
-			if (end === 0) return;
-			await trim(videoBuffer, end);
-			if (audioBuffer && end > 1) await trim(audioBuffer, end - 1);
-			stats.appendedVideoBytes -= bytesRemoved;
+			const plan = planMseVideoEviction({
+				appended: Array.from(appended.values()),
+				nextIndex,
+				currentTime: video.currentTime,
+				guardSeconds,
+			});
+			if (!plan) return false;
+			for (const position of plan.evictedPositions) appended.delete(position);
+			await trim(videoBuffer, plan.removeEnd);
+			if (audioBuffer && plan.removeEnd > 1)
+				await trim(audioBuffer, plan.removeEnd - 1);
+			stats.appendedVideoBytes = Math.max(
+				0,
+				stats.appendedVideoBytes - plan.bytesRemoved,
+			);
 			stats.evictions++;
+			return true;
 		}
 
 		const initialized = new Set<SourceBuffer>();
@@ -226,16 +237,17 @@ export function createMsePreview({
 				);
 				initialized.add(buffer);
 			}
+			let maxSliceBytes = APPEND_BYTES;
 			for (let offset = part.initBytes; offset < part.mediaEnd;) {
 				if (signal.aborted || desiredSeek !== null) return;
 				const isVideo = buffer === videoBuffer;
 				let size =
-					nextIndex === firstFragmentAfterSeek
+					nextIndex === firstFragmentAfterSeek && maxSliceBytes === APPEND_BYTES
 						? part.mediaEnd - offset
-						: Math.min(APPEND_BYTES, part.mediaEnd - offset);
-				if (isVideo && stats.appendedVideoBytes + size > VIDEO_BUFFER_BYTES) {
+						: Math.min(maxSliceBytes, part.mediaEnd - offset);
+				if (isVideo && stats.appendedVideoBytes + size > videoBudget) {
 					await evict();
-					const freeBytes = VIDEO_BUFFER_BYTES - stats.appendedVideoBytes;
+					const freeBytes = videoBudget - stats.appendedVideoBytes;
 					if (freeBytes < Math.min(size, MIN_APPEND_BYTES)) {
 						await waitForPlayback();
 						continue;
@@ -243,12 +255,51 @@ export function createMsePreview({
 					size = Math.min(size, freeBytes);
 				}
 				const end = offset + size;
-				await waitForMediaEvent(buffer, "updateend", signal, () =>
-					buffer.appendBuffer(bytes.subarray(offset, end)),
-				);
+				try {
+					await waitForMediaEvent(buffer, "updateend", signal, () =>
+						buffer.appendBuffer(bytes.subarray(offset, end)),
+					);
+				} catch (error) {
+					if (!isQuotaExceededError(error)) throw error;
+					const bytesBefore = stats.appendedVideoBytes;
+					const freed = await evict();
+					if (isVideo) {
+						if (freed) {
+							videoBudget = Math.max(
+								MIN_APPEND_BYTES,
+								Math.min(videoBudget, bytesBefore),
+							);
+							stats.videoBudget = videoBudget;
+							continue;
+						}
+						if (size > MIN_APPEND_BYTES) {
+							maxSliceBytes = Math.max(MIN_APPEND_BYTES, Math.floor(size / 2));
+							continue;
+						}
+						if (stats.appendedVideoBytes > 0 && !video.paused) {
+							await waitForPlayback();
+							continue;
+						}
+						throw error;
+					}
+					if (freed) continue;
+					if (!video.paused) {
+						await waitForPlayback();
+						continue;
+					}
+					throw error;
+				}
 				if (buffer === videoBuffer) {
 					stats.appendedVideoBytes += size;
-					appended.set(nextIndex, (appended.get(nextIndex) ?? 0) + size);
+					const existing = appended.get(nextIndex);
+					appended.set(nextIndex, {
+						position: nextIndex,
+						bytes: (existing?.bytes ?? 0) + size,
+						startTime: existing
+							? Math.min(existing.startTime, part.startTime)
+							: part.startTime,
+						endTime: fragmentEnd(nextIndex),
+					});
 					stats.maxAppendedVideoBytes = Math.max(
 						stats.maxAppendedVideoBytes,
 						stats.appendedVideoBytes,
@@ -277,6 +328,20 @@ export function createMsePreview({
 				const time = desiredSeek;
 				desiredSeek = null;
 				await reset(time);
+				continue;
+			}
+			if (
+				ready &&
+				!video.seeking &&
+				hasUnbufferedPlaybackHole({
+					buffered: videoBuffer.buffered,
+					currentFragmentIndex: findFragment(fragments, video.currentTime),
+					currentTime: video.currentTime,
+					duration,
+					nextIndex,
+				})
+			) {
+				await reset(video.currentTime);
 				continue;
 			}
 			await evict();
@@ -337,12 +402,8 @@ function findFragment(fragments: Fragment[], seconds: number) {
 	return index;
 }
 
-function contains(ranges: TimeRanges, time: number, lead = 0) {
-	for (let index = 0; index < ranges.length; index++) {
-		if (ranges.start(index) <= time && time + lead < ranges.end(index))
-			return true;
-	}
-	return false;
+function isQuotaExceededError(error: unknown): boolean {
+	return error instanceof DOMException && error.name === "QuotaExceededError";
 }
 
 function waitForMediaEvent(

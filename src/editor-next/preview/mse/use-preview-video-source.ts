@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import type { ReadyMediaAsset } from "@/editor-core/model";
 import type { ActiveMediaAssetCleanupScope } from "../../media-work/scopes/active-media-asset-cleanup-scope";
 import { createMsePreview } from "./create-mse-preview";
 
@@ -13,11 +12,18 @@ export function usePreviewVideoSource({
 	asset,
 	cleanupScope,
 	file,
+	includeAudio = true,
 	video,
 }: {
-	asset: ReadyMediaAsset;
+	asset: {
+		tracks: {
+			video: readonly { codec?: string }[];
+			audio: readonly { codec?: string }[];
+		};
+	};
 	cleanupScope?: ActiveMediaAssetCleanupScope;
 	file: Blob;
+	includeAudio?: boolean;
 	video: HTMLVideoElement | null;
 }) {
 	const [preview, setPreview] = useState<PreviewSource>({
@@ -32,13 +38,13 @@ export function usePreviewVideoSource({
 		let mse: ReturnType<typeof createMsePreview> | undefined;
 		if (
 			/^avc[13]\./i.test(codec ?? "") &&
-			(!audioCodec || /^mp4a\.40\./i.test(audioCodec)) &&
+			(!includeAudio || !audioCodec || /^mp4a\.40\./i.test(audioCodec)) &&
 			typeof MediaSource !== "undefined" &&
 			typeof Worker !== "undefined" &&
 			MediaSource.isTypeSupported(`video/mp4; codecs="${codec}"`)
 		) {
 			try {
-				mse = createMsePreview({ file });
+				mse = createMsePreview({ file, includeAudio });
 			} catch {
 				// The original file URL is immediately available as a fallback.
 			}
@@ -62,8 +68,12 @@ export function usePreviewVideoSource({
 					: { url: nativeUrl },
 			);
 			if (mse && video) {
-				const fallback = () => {
+				const fallback = (error: unknown) => {
 					if (disposed) return;
+					console.warn(
+						"MSE preview unavailable; falling back to direct file.",
+						error,
+					);
 					mse?.close();
 					setPreview({ url: nativeUrl });
 				};
@@ -71,7 +81,7 @@ export function usePreviewVideoSource({
 			}
 		}
 		return registration?.dispose ?? dispose;
-	}, [audioCodec, cleanupScope, codec, file, video]);
+	}, [audioCodec, cleanupScope, codec, file, includeAudio, video]);
 
 	return preview;
 }

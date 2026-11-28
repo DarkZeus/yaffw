@@ -45,6 +45,7 @@ export type UseNativePreviewTransportOptions = {
 	frameDurationUs: MediaTimeUs;
 	previewAudioEngineRef: RefObject<PreviewAudioEngine | null>;
 	previewClockMode: PreviewClockMode;
+	previewUrl?: string;
 	canResyncTo?: (timeSeconds: number) => boolean;
 	waitForFragment?: (
 		timeSeconds: number,
@@ -86,6 +87,7 @@ export function useNativePreviewTransport({
 	frameDurationUs,
 	previewAudioEngineRef,
 	previewClockMode,
+	previewUrl,
 	waitForFragment,
 	scrubPreview,
 	selection,
@@ -115,6 +117,13 @@ export function useNativePreviewTransport({
 	const pendingVideoFollowerSeekSecondsRef = useRef<number | null>(null);
 	const pausedAudioEngineRef = useRef<PreviewAudioEngine | null>(null);
 	const videoBufferingRef = useRef<PlaybackRequest | null>(null);
+	const canResyncToRef = useRef(canResyncTo);
+	canResyncToRef.current = canResyncTo;
+	const frameDurationUsRef = useRef(frameDurationUs);
+	frameDurationUsRef.current = frameDurationUs;
+	const restartAudioFollowerRef = useRef<(() => void) | null>(null);
+	const resetAudioFollowerStartRef = useRef<(() => void) | null>(null);
+	const previousPreviewUrlRef = useRef<string | undefined>(previewUrl);
 	const [selectionLoop] = useState(() => createSelectionLoop(selection));
 	const [muted, setMuted] = useState(false);
 	const [playbackRate, setPlaybackRate] = useState(1);
@@ -265,9 +274,10 @@ export function useNativePreviewTransport({
 		setPlayback(PAUSED_PLAYBACK);
 		const video = videoRef.current;
 		pauseVideo(video);
-		if (canResyncTo && video) video.playbackRate = playbackRateRef.current;
+		if (canResyncToRef.current && video)
+			video.playbackRate = playbackRateRef.current;
 		previewAudioEngineRef.current?.pause();
-	}, [canResyncTo, previewAudioEngineRef, setPlayback, videoRef]);
+	}, [previewAudioEngineRef, setPlayback, videoRef]);
 
 	const previewScrubToUs = useCallback(
 		(nextPlayheadUs: MediaTimeUs) => {
@@ -532,6 +542,14 @@ export function useNativePreviewTransport({
 			if (videoBufferingRef.current === request) {
 				if (state === "paused" || state === "buffering") return;
 				videoBufferingRef.current = null;
+				if (
+					state === "playing" &&
+					followerStart?.request === request &&
+					phase !== "playing" &&
+					!video.paused
+				) {
+					setPlayback({ phase: "playing", request });
+				}
 			}
 
 			if (state !== "playing") {
@@ -557,11 +575,16 @@ export function useNativePreviewTransport({
 			const start = { request };
 			followerStart = start;
 			video.muted = true;
+			if (video.playbackRate !== playbackRateRef.current) {
+				video.playbackRate = playbackRateRef.current;
+			}
 			const followerTimeUs = secondsToMicroseconds(
 				engine.getPresentationTime(),
 			);
 			onNativeSeekRequested?.(followerTimeUs);
-			setVideoFollowerTime(video, followerTimeUs);
+			if (setVideoFollowerTime(video, followerTimeUs)) {
+				pendingVideoFollowerSeekSecondsRef.current = followerTimeUs / 1_000_000;
+			}
 			const completeHandoff = capturePlaybackHandoff?.();
 			const ownsStart = () =>
 				!disposed &&
@@ -573,13 +596,42 @@ export function useNativePreviewTransport({
 				.play()
 				.then(() => {
 					if (!ownsStart()) {
-						if (!disposed && videoRef.current === video && !followerStart)
+						if (
+							!disposed &&
+							videoRef.current === video &&
+							!followerStart &&
+							videoBufferingRef.current !== request
+						)
 							pauseVideo(video);
 						return;
 					}
 					if (video.paused) {
 						pausePlayback();
 						return;
+					}
+					const liveTimeSeconds = engine.getPresentationTime();
+					const resyncCheck = canResyncToRef.current;
+					const hardResyncThresholdSeconds =
+						previewAvHardResyncThresholdSeconds(frameDurationUsRef.current);
+					if (
+						Number.isFinite(liveTimeSeconds) &&
+						Math.abs(liveTimeSeconds - video.currentTime) >
+							hardResyncThresholdSeconds &&
+						(!resyncCheck || resyncCheck(liveTimeSeconds))
+					) {
+						const liveTimeUs = secondsToMicroseconds(liveTimeSeconds);
+						if (setVideoFollowerTime(video, liveTimeUs)) {
+							pendingVideoFollowerSeekSecondsRef.current = liveTimeSeconds;
+						}
+					} else if (
+						pendingVideoFollowerSeekSecondsRef.current !== null &&
+						videoFollowerSeekHasSettled({
+							frameDurationUs: frameDurationUsRef.current,
+							pendingSeekSeconds: pendingVideoFollowerSeekSecondsRef.current,
+							videoTimeSeconds: video.currentTime,
+						})
+					) {
+						pendingVideoFollowerSeekSecondsRef.current = null;
 					}
 					completeHandoff?.();
 					setPlayback({ phase: "playing", request });
@@ -588,11 +640,21 @@ export function useNativePreviewTransport({
 					if (ownsStart()) pausePlayback();
 				});
 		}
+		restartAudioFollowerRef.current = () => {
+			if (disposed) return;
+			followerStart = null;
+			syncAudioPlayback();
+		};
+		resetAudioFollowerStartRef.current = () => {
+			followerStart = null;
+		};
 		const unsubscribe = engine.subscribe(syncAudioPlayback);
 		syncAudioPlayback();
 		return () => {
 			disposed = true;
 			followerStart = null;
+			restartAudioFollowerRef.current = null;
+			resetAudioFollowerStartRef.current = null;
 			unsubscribe();
 			engine.pause();
 			pauseVideo(video);
@@ -608,6 +670,38 @@ export function useNativePreviewTransport({
 		setPlayheadUs,
 		source,
 		videoRef,
+	]);
+
+	useEffect(() => {
+		const previousUrl = previousPreviewUrlRef.current;
+		previousPreviewUrlRef.current = previewUrl;
+		if (
+			!previousUrl ||
+			!previewUrl ||
+			previousUrl === previewUrl ||
+			!audioMasterClockActive
+		) {
+			return;
+		}
+		const { request } = playbackRef.current;
+		if (!request) return;
+		const wasVideoBuffering = videoBufferingRef.current === request;
+		videoBufferingRef.current = null;
+		const engine = previewAudioEngineRef.current;
+		if (!engine) return;
+		if (engine.getPlaybackState() === "playing") {
+			restartAudioFollowerRef.current?.();
+		} else if (wasVideoBuffering && engine.getPlaybackState() === "paused") {
+			resetAudioFollowerStartRef.current?.();
+			void engine.play().catch(() => {
+				if (playbackRef.current.request === request) pausePlayback();
+			});
+		}
+	}, [
+		audioMasterClockActive,
+		pausePlayback,
+		previewAudioEngineRef,
+		previewUrl,
 	]);
 
 	const readLoopPositionUs = useCallback(() => {
@@ -885,14 +979,31 @@ export function useNativePreviewTransport({
 
 	const handleNativePause = useCallback(() => {
 		const video = videoRef.current;
-		// A natural end fires pause before ended, which owns the wrap decision.
-		if (!nativeVideoClockActive || !video?.paused || video.ended) return;
+		if (!video?.paused || video.ended) return;
+		if (!nativeVideoClockActive) {
+			if (
+				audioMasterClockActive &&
+				!videoBufferingRef.current &&
+				playbackRef.current.phase === "playing" &&
+				playbackRef.current.request &&
+				previewAudioEngineRef.current?.getPlaybackState() === "playing"
+			) {
+				restartAudioFollowerRef.current?.();
+			}
+			return;
+		}
 		const { phase, request } = playbackRef.current;
 		// The owned play promise reports cancellation during a pending start.
 		if (!request || (phase === "starting" && request.origin === "command"))
 			return;
 		pausePlayback();
-	}, [nativeVideoClockActive, pausePlayback, videoRef]);
+	}, [
+		audioMasterClockActive,
+		nativeVideoClockActive,
+		pausePlayback,
+		previewAudioEngineRef,
+		videoRef,
+	]);
 
 	const handleNativePlay = useCallback(() => {
 		const video = videoRef.current;
@@ -922,7 +1033,7 @@ export function useNativePreviewTransport({
 		if (
 			!canResyncTo ||
 			!audioMasterClockActive ||
-			phase !== "playing" ||
+			(phase !== "playing" && phase !== "starting") ||
 			!request ||
 			videoBufferingRef.current ||
 			!video ||

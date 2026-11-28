@@ -219,6 +219,136 @@ describe("useNativePreviewTransport", () => {
 		expect(play).toHaveBeenCalledOnce();
 	});
 
+	it("restarts the muted video follower and preserves rate when previewUrl falls back mid-playback", async () => {
+		const previewAudioEngine = createPreviewAudioEngineSpy({
+			currentTimeSeconds: 0,
+			setTimeUpdatesCurrentTime: true,
+		});
+		const { rerender } = render(
+			<NativePreviewTransportProbe
+				canResyncTo={() => true}
+				previewAudioEngine={previewAudioEngine}
+				previewUrl="blob:mse-preview"
+			/>,
+		);
+		const video = screen.getByLabelText("Preview video") as HTMLVideoElement;
+		fireEvent.click(screen.getByRole("button", { name: "Set speed" }));
+		fireEvent.click(screen.getByRole("button", { name: "Toggle playback" }));
+		await waitFor(() => expect(readState()).toContain("playing:true"));
+		expect(play).toHaveBeenCalledTimes(1);
+
+		// Simulate MSE fallback switching <video src> to direct blob URL mid-playback.
+		previewAudioEngine.setCurrentTimeSeconds(5.4);
+		nativePaused.set(video, true);
+		video.currentTime = 0;
+		video.playbackRate = 1;
+		rerender(
+			<NativePreviewTransportProbe
+				canResyncTo={undefined}
+				previewAudioEngine={previewAudioEngine}
+				previewUrl="blob:direct-file"
+			/>,
+		);
+
+		await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+		expect(previewAudioEngine.pause).not.toHaveBeenCalled();
+		expect(video.paused).toBe(false);
+		expect(video.currentTime).toBeCloseTo(5.4, 3);
+		expect(video.playbackRate).toBe(1.5);
+		expect(readState()).toContain("playing:true");
+	});
+
+	it("resumes audio and restarts video if previewUrl falls back while audio was paused for MSE buffering", async () => {
+		const previewAudioEngine = createPreviewAudioEngineSpy({
+			currentTimeSeconds: 0,
+			setTimeUpdatesCurrentTime: true,
+		});
+		const { rerender } = render(
+			<NativePreviewTransportProbe
+				canResyncTo={() => false}
+				previewAudioEngine={previewAudioEngine}
+				previewUrl="blob:mse-preview"
+			/>,
+		);
+		const video = screen.getByLabelText("Preview video") as HTMLVideoElement;
+		fireEvent.click(screen.getByRole("button", { name: "Toggle playback" }));
+		await waitFor(() => expect(readState()).toContain("playing:true"));
+
+		video.currentTime = 3.2;
+		fireEvent.waiting(video);
+		expect(previewAudioEngine.getPlaybackState()).toBe("paused");
+
+		nativePaused.set(video, true);
+		video.currentTime = 0;
+		rerender(
+			<NativePreviewTransportProbe
+				canResyncTo={undefined}
+				previewAudioEngine={previewAudioEngine}
+				previewUrl="blob:direct-file"
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(previewAudioEngine.getPlaybackState()).toBe("playing");
+			expect(play).toHaveBeenCalledTimes(2);
+		});
+		expect(video.paused).toBe(false);
+	});
+
+	it("recovers when the muted video follower pauses externally during audio-master playback", async () => {
+		const previewAudioEngine = createPreviewAudioEngineSpy({
+			currentTimeSeconds: 2.5,
+		});
+		render(
+			<NativePreviewTransportProbe previewAudioEngine={previewAudioEngine} />,
+		);
+		const video = screen.getByLabelText("Preview video") as HTMLVideoElement;
+		fireEvent.click(screen.getByRole("button", { name: "Toggle playback" }));
+		await waitFor(() => expect(readState()).toContain("playing:true"));
+		expect(play).toHaveBeenCalledTimes(1);
+
+		nativePaused.set(video, true);
+		fireEvent.pause(video);
+
+		await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+		expect(previewAudioEngine.pause).not.toHaveBeenCalled();
+		expect(video.paused).toBe(false);
+		expect(readState()).toContain("playing:true");
+	});
+
+	it("holds audio if an MSE follower enters waiting while playback is still starting", async () => {
+		const followerPlay = createDeferred<void>();
+		play.mockReturnValueOnce(followerPlay.promise);
+		const previewAudioEngine = createPreviewAudioEngineSpy({
+			currentTimeSeconds: 0,
+			setTimeUpdatesCurrentTime: true,
+		});
+		render(
+			<NativePreviewTransportProbe
+				canResyncTo={() => false}
+				previewAudioEngine={previewAudioEngine}
+			/>,
+		);
+		const video = screen.getByLabelText("Preview video") as HTMLVideoElement;
+		fireEvent.click(screen.getByRole("button", { name: "Toggle playback" }));
+		await waitFor(() => expect(play).toHaveBeenCalledOnce());
+		expect(readState()).toContain("playing:false");
+
+		video.currentTime = 1.5;
+		fireEvent.waiting(video);
+		expect(previewAudioEngine.getPlaybackState()).toBe("paused");
+
+		await act(async () => followerPlay.resolve());
+		expect(video.paused).toBe(false);
+
+		video.currentTime = 1.6;
+		fireEvent.playing(video);
+		await waitFor(() => {
+			expect(previewAudioEngine.getPlaybackState()).toBe("playing");
+			expect(readState()).toContain("playing:true");
+		});
+	});
+
 	it("keeps paused audio-master frame steps on the requested visual follower frame", () => {
 		const previewAudioEngine = createPreviewAudioEngineSpy({
 			currentTimeSeconds: 0,
@@ -440,6 +570,7 @@ function NativePreviewTransportProbe({
 	previewAudioEngine = createPreviewAudioEngineSpy(),
 	onTransport,
 	previewClockMode = "audio-master",
+	previewUrl,
 	seekTargetUs = 2_000_000,
 	selection = defaultSelection,
 	source = previewSource,
@@ -452,6 +583,7 @@ function NativePreviewTransportProbe({
 		transport: ReturnType<typeof useNativePreviewTransport>,
 	) => void;
 	previewClockMode?: "audio-master" | "audio-master-pending" | "native-video";
+	previewUrl?: string;
 	seekTargetUs?: number;
 	selection?: Selection;
 	source?: Blob;
@@ -466,6 +598,7 @@ function NativePreviewTransportProbe({
 		frameDurationUs,
 		previewAudioEngineRef,
 		previewClockMode,
+		previewUrl,
 		selection,
 		source,
 		videoRef,

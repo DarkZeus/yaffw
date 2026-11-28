@@ -139,16 +139,6 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 		[],
 	);
 	const audioMonitoringStatus = audioMonitoring.status;
-	const {
-		url: previewUrl,
-		waitForFragment,
-		canResyncTo,
-	} = usePreviewVideoSource({
-		asset,
-		cleanupScope: activeMediaAssetCleanupScope,
-		file: source,
-		video: videoElement,
-	});
 	audioMixRef.current = audioMix;
 	audioMonitoringStatusRef.current = audioMonitoringStatus;
 
@@ -182,6 +172,17 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 		audioMonitoringEstablished: audioMonitoring.engine !== "unavailable",
 		previewAudioResources,
 		audioPreviewTransportSupported,
+	});
+	const {
+		url: previewUrl,
+		waitForFragment,
+		canResyncTo,
+	} = usePreviewVideoSource({
+		asset,
+		cleanupScope: activeMediaAssetCleanupScope,
+		file: source,
+		includeAudio: previewClockMode === "native-video",
+		video: videoElement,
 	});
 	const scrubPreview = useScrubPreview({
 		activeMediaAssetCleanupScope,
@@ -219,6 +220,7 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 		frameDurationUs: asset.frameTiming.frameDurationUs,
 		previewAudioEngineRef,
 		previewClockMode,
+		previewUrl,
 		waitForFragment,
 		canResyncTo,
 		scrubPreview,

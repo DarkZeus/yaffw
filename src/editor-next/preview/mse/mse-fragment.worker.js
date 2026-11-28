@@ -11,6 +11,9 @@ import {
 } from "mediabunny";
 
 const maxVideoBytes = 112 * 1024 * 1024;
+// Mediabunny's IsobmffMuxer quantizes video tfdt using GLOBAL_TIMESCALE (57600)
+// via Math.round when no explicit track frameRate is passed.
+const MUXER_VIDEO_TIMESCALE = 57600;
 let video;
 let audio;
 let fragments;
@@ -23,10 +26,10 @@ self.addEventListener("message", ({ data }) => {
 	);
 });
 
-async function run({ type, file, index, verify }) {
+async function run({ type, file, index, verify, includeAudio = true }) {
 	if (type === "open") {
 		verifyPackets = verify;
-		return { result: await open(file) };
+		return { result: await open(file, includeAudio) };
 	}
 
 	const fragment = fragments[index];
@@ -35,20 +38,23 @@ async function run({ type, file, index, verify }) {
 		mux(video, fragment.start, end, index === 0),
 		audio && mux(audio, fragment.start, end, index === 0),
 	]);
+	if (!videoPart) {
+		throw new Error("Expected a non-empty video fragment.");
+	}
 	return {
 		result: { video: videoPart, audio: audioPart },
 		transfer: [videoPart.buffer, ...(audioPart ? [audioPart.buffer] : [])],
 	};
 }
 
-async function open(file) {
+async function open(file, includeAudio) {
 	const input = new Input({
 		formats: [MP4],
 		source: new BlobSource(file, { maxCacheSize: 8 * 1024 * 1024 }),
 	});
 	const [videoTrack, audioTrack, duration] = await Promise.all([
 		input.getPrimaryVideoTrack(),
-		input.getPrimaryAudioTrack(),
+		includeAudio ? input.getPrimaryAudioTrack() : Promise.resolve(null),
 		input.computeDuration(),
 	]);
 	if (
@@ -107,6 +113,11 @@ async function mux({ sink, kind, config }, start, end, first) {
 		? await sink.getKeyPacket(start, { verifyKeyPackets: true })
 		: await sink.getPacket(start);
 	if (!packet) packet = await sink.getFirstPacket();
+	if (videoTrack && packet && Math.abs(packet.timestamp - start) > 1e-6) {
+		throw new Error(
+			"Video fragment boundary does not start on an independent keyframe.",
+		);
+	}
 	if (!videoTrack && !first && packet.timestamp < start) {
 		packet = await sink.getNextPacket(packet);
 	}
@@ -114,6 +125,7 @@ async function mux({ sink, kind, config }, start, end, first) {
 
 	let initBytes = 0;
 	let mdatStart = 0;
+	let moofStartTimestamp = start;
 	const target = new BufferTarget();
 	const output = new Output({
 		target,
@@ -123,8 +135,9 @@ async function mux({ sink, kind, config }, start, end, first) {
 			onMoov: (data, position) => {
 				initBytes = position + data.byteLength;
 			},
-			onMoof: (data, position) => {
+			onMoof: (data, position, timestamp) => {
 				mdatStart = position + data.byteLength;
+				if (Number.isFinite(timestamp)) moofStartTimestamp = timestamp;
 			},
 		}),
 	});
@@ -142,11 +155,13 @@ async function mux({ sink, kind, config }, start, end, first) {
 	let payloadBytes = 0;
 	const packets = [];
 	let packetCount = 0;
+	let minTimestamp = Infinity;
 	for await (const encodedPacket of sink.packets(
 		packet,
 		nextKey ?? undefined,
 	)) {
 		if (!videoTrack && encodedPacket.timestamp >= end) break;
+		minTimestamp = Math.min(minTimestamp, encodedPacket.timestamp);
 		await source.add(
 			encodedPacket,
 			packetCount === 0 ? { decoderConfig: config } : undefined,
@@ -157,6 +172,7 @@ async function mux({ sink, kind, config }, start, end, first) {
 	}
 	source.close();
 	await output.finalize();
+	if (packetCount === 0) return null;
 
 	// One track per fragment means the mdat payload is just these packets in
 	// decode order. Check it in place while we still have their source bytes.
@@ -176,5 +192,10 @@ async function mux({ sink, kind, config }, start, end, first) {
 			}
 		}
 	}
-	return { buffer, initBytes, mediaEnd, packetCount };
+	const quantizedStart = videoTrack
+		? Math.floor(moofStartTimestamp * MUXER_VIDEO_TIMESCALE) /
+			MUXER_VIDEO_TIMESCALE
+		: moofStartTimestamp;
+	const startTime = Math.min(minTimestamp, quantizedStart);
+	return { buffer, initBytes, mediaEnd, packetCount, startTime };
 }
