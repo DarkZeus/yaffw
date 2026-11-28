@@ -36,6 +36,52 @@ afterEach(() => {
 });
 
 describe("useNativePreviewTransport", () => {
+	it("starts playback automatically when Play is clicked while audio-master is pending", async () => {
+		const engine = createPreviewAudioEngineSpy();
+		const { rerender } = render(
+			<NativePreviewTransportProbe
+				previewAudioEngine={engine}
+				previewClockMode="audio-master-pending"
+			/>,
+		);
+		fireEvent.click(screen.getByText("Toggle playback"));
+		expect(readState()).toContain("requested:true");
+		expect(engine.play).not.toHaveBeenCalled();
+
+		rerender(
+			<NativePreviewTransportProbe
+				previewAudioEngine={engine}
+				previewClockMode="audio-master"
+			/>,
+		);
+		await waitFor(() => expect(engine.play).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(readState()).toContain("playing:true"));
+	});
+
+	it("cancels a deferred pending Play if Pause is clicked before audio-master is ready", async () => {
+		const engine = createPreviewAudioEngineSpy();
+		const { rerender } = render(
+			<NativePreviewTransportProbe
+				previewAudioEngine={engine}
+				previewClockMode="audio-master-pending"
+			/>,
+		);
+		const toggle = screen.getByText("Toggle playback");
+		fireEvent.click(toggle);
+		expect(readState()).toContain("requested:true");
+		fireEvent.click(toggle);
+		expect(readState()).toContain("requested:false");
+
+		rerender(
+			<NativePreviewTransportProbe
+				previewAudioEngine={engine}
+				previewClockMode="audio-master"
+			/>,
+		);
+		expect(engine.play).not.toHaveBeenCalled();
+		expect(readState()).toContain("playing:false");
+	});
+
 	it("resumes the paused audio window even when the native video follower drifted", async () => {
 		const engine = createPreviewAudioEngineSpy({
 			setTimeUpdatesCurrentTime: true,

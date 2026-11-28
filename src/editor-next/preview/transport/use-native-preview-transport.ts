@@ -116,6 +116,7 @@ export function useNativePreviewTransport({
 	const playheadStateRef = useRef<MediaTimeUs>(0);
 	const pendingVideoFollowerSeekSecondsRef = useRef<number | null>(null);
 	const pausedAudioEngineRef = useRef<PreviewAudioEngine | null>(null);
+	const deferredPlaybackRequestRef = useRef<PlaybackRequest | null>(null);
 	const videoBufferingRef = useRef<PlaybackRequest | null>(null);
 	const canResyncToRef = useRef(canResyncTo);
 	canResyncToRef.current = canResyncTo;
@@ -146,6 +147,7 @@ export function useNativePreviewTransport({
 		playheadStateCommitTimestampRef.current = null;
 		pendingVideoFollowerSeekSecondsRef.current = null;
 		pausedAudioEngineRef.current = null;
+		deferredPlaybackRequestRef.current = null;
 		setPlayback(PAUSED_PLAYBACK);
 		previewScrubActiveRef.current = false;
 		selectionLoop.setEnabled(false, 0);
@@ -153,6 +155,7 @@ export function useNativePreviewTransport({
 		setSelectionLoopEnabled(false);
 		const video = videoRef.current;
 		return () => {
+			deferredPlaybackRequestRef.current = null;
 			playbackRef.current = PAUSED_PLAYBACK;
 			videoBufferingRef.current = null;
 			pauseVideo(video);
@@ -270,6 +273,7 @@ export function useNativePreviewTransport({
 	);
 
 	const pausePlayback = useCallback(() => {
+		deferredPlaybackRequestRef.current = null;
 		videoBufferingRef.current = null;
 		setPlayback(PAUSED_PLAYBACK);
 		const video = videoRef.current;
@@ -344,13 +348,25 @@ export function useNativePreviewTransport({
 	const startPlayback = useCallback(
 		async (recover = false) => {
 			const video = videoRef.current;
-			if (!video || previewClockMode === "audio-master-pending") return;
+			if (!video) return;
+			if (previewClockMode === "audio-master-pending") {
+				if (!recover && !playbackRef.current.request) {
+					const request: PlaybackRequest = { origin: "command" };
+					deferredPlaybackRequestRef.current = request;
+					setPlayback({ phase: "starting", request });
+				}
+				return;
+			}
+			deferredPlaybackRequestRef.current = null;
 			const engine = previewAudioEngineRef.current;
 			if (audioMasterClockActive && !engine) return;
 			const audioState = audioMasterClockActive
 				? engine?.getPlaybackState()
 				: undefined;
-			if (audioState === "closed") return;
+			if (audioState === "closed") {
+				if (playbackRef.current.request) pausePlayback();
+				return;
+			}
 			if (
 				recover &&
 				(!playbackRef.current.request ||
@@ -465,6 +481,17 @@ export function useNativePreviewTransport({
 		previewAudioEngineRef,
 		startPlayback,
 	]);
+
+	useEffect(() => {
+		if (previewClockMode === "audio-master-pending") return;
+		const pendingRequest = deferredPlaybackRequestRef.current;
+		if (!pendingRequest || playbackRef.current.request !== pendingRequest) {
+			deferredPlaybackRequestRef.current = null;
+			return;
+		}
+		deferredPlaybackRequestRef.current = null;
+		void startPlayback();
+	}, [previewClockMode, startPlayback]);
 
 	const recoverAudio = useCallback(() => startPlayback(true), [startPlayback]);
 
