@@ -443,6 +443,9 @@ export function useNativePreviewTransport({
 					setVideoFollowerTime(video, targetUs);
 				}
 				previewScrubActiveRef.current = false;
+				if (video.playbackRate !== playbackRateRef.current) {
+					video.playbackRate = playbackRateRef.current;
+				}
 				selectionLoop.reposition(secondsToMicroseconds(video.currentTime));
 				const completeHandoff = capturePlaybackHandoff?.();
 				await video.play();
@@ -514,6 +517,7 @@ export function useNativePreviewTransport({
 
 	const setPreviewPlaybackRate = useCallback(
 		(nextPlaybackRate: number) => {
+			playbackRateRef.current = nextPlaybackRate;
 			const video = videoRef.current;
 
 			if (video) {
@@ -521,7 +525,6 @@ export function useNativePreviewTransport({
 			}
 
 			void previewAudioEngineRef.current?.setPlaybackRate(nextPlaybackRate);
-			playbackRateRef.current = nextPlaybackRate;
 			setPlaybackRate(nextPlaybackRate);
 		},
 		[previewAudioEngineRef, videoRef],

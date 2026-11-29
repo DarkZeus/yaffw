@@ -1,5 +1,9 @@
 import { useCallback, useEffect } from "react";
 import type { MediaTimeUs } from "@/editor-core/model";
+import {
+	isTextEditableElement,
+	useReleasePointerFocus,
+} from "./release-pointer-focus";
 
 const SHORT_SEEK_DELTA_US = 1_000_000;
 const LARGE_SEEK_DELTA_US = 10_000_000;
@@ -65,6 +69,8 @@ export function usePreviewKeyboardShortcuts({
 			shortcutsDisabled,
 		],
 	);
+
+	useReleasePointerFocus(!shortcutsDisabled);
 
 	useEffect(() => {
 		window.addEventListener("keydown", handleKeyDown);
@@ -132,15 +138,46 @@ function isPreviewShortcutSuppressed({
 		return true;
 	}
 
+	if (
+		(event.code === "ArrowLeft" || event.code === "ArrowRight") &&
+		target?.isConnected &&
+		isSliderTarget(target)
+	) {
+		return true;
+	}
+
+	if (
+		event.code === "Space" &&
+		target?.isConnected &&
+		(target.closest("button, a") !== null || isCheckableInput(target))
+	) {
+		return true;
+	}
+
 	return document.querySelector('[role="dialog"]') !== null;
 }
 
 function isEditableTarget(target: Element): boolean {
-	if (target.closest('[contenteditable="true"]')) {
+	if (isTextEditableElement(target)) {
 		return true;
 	}
+	return target.tagName.toLowerCase() === "select";
+}
 
-	const tagName = target.tagName.toLowerCase();
+function isSliderTarget(target: Element): boolean {
+	if (target.closest('[role="slider"]')) {
+		return true;
+	}
+	return (
+		target.tagName.toLowerCase() === "input" &&
+		(target as HTMLInputElement).type.toLowerCase() === "range"
+	);
+}
 
-	return tagName === "input" || tagName === "textarea" || tagName === "select";
+function isCheckableInput(target: Element): boolean {
+	if (target.tagName.toLowerCase() !== "input") {
+		return false;
+	}
+	const type = (target as HTMLInputElement).type.toLowerCase();
+	return type === "checkbox" || type === "radio";
 }

@@ -104,10 +104,11 @@ export function usePreviewAudioMonitoringLifecycle({
 
 		reportStatus("preparing");
 
+		const initialPlaybackRate = getPlaybackRate();
 		void createPreviewAudioEngine({
 			provider: previewAudioResources.provider,
 			initialTimeSeconds: getPlayheadUs() / 1_000_000,
-			initialPlaybackRate: getPlaybackRate(),
+			initialPlaybackRate,
 			signal: abortController.signal,
 			outputChannels: readAudioControls().audioMix.outputChannels,
 			resources: previewAudioResources.resources,
@@ -120,6 +121,10 @@ export function usePreviewAudioMonitoringLifecycle({
 
 				lifecycle.registerCleanup(() => previewAudioEngine.destroy());
 				previewAudioEngineRef.current = previewAudioEngine;
+				const latestPlaybackRate = getPlaybackRate();
+				if (latestPlaybackRate !== initialPlaybackRate) {
+					void previewAudioEngine.setPlaybackRate(latestPlaybackRate);
+				}
 				lifecycle.registerCleanup(() => {
 					if (previewAudioEngineRef.current === previewAudioEngine) {
 						previewAudioEngineRef.current = null;

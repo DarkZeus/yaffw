@@ -8,7 +8,6 @@ import {
 	Menu,
 	PiPButton,
 	Slider,
-	useTapGesture,
 } from "@videojs/react";
 import { usePlayer } from "@videojs/react/video";
 import {
@@ -17,9 +16,7 @@ import {
 	LoaderCircle,
 	Maximize,
 	Minimize,
-	Pause,
 	PictureInPicture2,
-	Play,
 } from "lucide-react";
 import { type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import type { MediaTimeUs, Selection } from "@/editor-core/model";
@@ -29,18 +26,16 @@ import "./preview-video-skin.css";
 const noopSubscribe = () => () => {};
 const zeroSnapshot = () => 0;
 
-/** Video.js owns viewer presentation and fullscreen. All play/seek requests go
- * through YAFFW's transport, including in audio-master mode and while scrubbing.
+/** Video.js owns viewer presentation, seek bar, and fullscreen. Playback
+ * play/pause controls live solely in YAFFW's transport so the player cannot
+ * interfere with the sync engine.
  */
 export function PreviewVideoSkin({
 	children,
 	durationUs,
 	fullscreenRef,
-	playbackDisabled,
-	playbackRequested,
 	onChapterSelected,
 	onSeek,
-	onTogglePlayback,
 	playheadUs,
 	getPlayheadUs,
 	subscribePlayheadUs,
@@ -48,44 +43,27 @@ export function PreviewVideoSkin({
 	children: ReactNode;
 	durationUs: MediaTimeUs;
 	fullscreenRef: RefObject<HTMLDivElement | null>;
-	playbackDisabled: boolean;
-	playbackRequested: boolean;
 	onChapterSelected?: (selection: Selection) => void;
 	onSeek: (timeUs: MediaTimeUs) => void;
-	onTogglePlayback: () => void;
 	playheadUs?: MediaTimeUs;
 	getPlayheadUs?: () => MediaTimeUs;
 	subscribePlayheadUs?: (listener: () => void) => () => void;
 }) {
 	return (
-		<Container className="preview-video-skin" ref={fullscreenRef}>
+		<Container className="preview-video-skin" ref={fullscreenRef} tabIndex={-1}>
 			{children}
 			<BufferingIndicator className="preview-video-buffering">
 				<LoaderCircle aria-hidden="true" />
 			</BufferingIndicator>
 			<PreviewVideoError />
-			<PreviewVideoGestures onTogglePlayback={onTogglePlayback} />
 			<Gesture type="doubletap" pointer="mouse" action="toggleFullscreen" />
 			<Controls.Root>
 				<Controls.Backdrop className="preview-video-backdrop" />
 				<Controls.Content className="preview-video-controls">
 					<Controls.Group
-						aria-label="Viewer playback controls"
+						aria-label="Viewer controls"
 						className="preview-video-bar"
 					>
-						<button
-							aria-label={playbackRequested ? "Pause preview" : "Play preview"}
-							className="preview-video-button"
-							disabled={playbackDisabled}
-							onClick={onTogglePlayback}
-							type="button"
-						>
-							{playbackRequested ? (
-								<Pause aria-hidden="true" />
-							) : (
-								<Play aria-hidden="true" />
-							)}
-						</button>
 						<PreviewVideoTimeline
 							durationUs={durationUs}
 							getPlayheadUs={getPlayheadUs}
@@ -172,20 +150,6 @@ function PreviewVideoTimeline({
 			</Slider.Root>
 		</>
 	);
-}
-
-function PreviewVideoGestures({
-	onTogglePlayback,
-}: {
-	onTogglePlayback: () => void;
-}) {
-	useTapGesture(
-		(event) => {
-			if (!event.altKey) onTogglePlayback();
-		},
-		{ pointer: "mouse" },
-	);
-	return null;
 }
 
 function PreviewVideoError() {

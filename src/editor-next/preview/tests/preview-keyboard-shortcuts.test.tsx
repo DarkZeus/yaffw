@@ -38,6 +38,11 @@ describe("Preview shortcut ownership", () => {
 			expect(fireEvent.keyDown(target, { code: "Space" })).toBe(true);
 			expect(fireEvent.keyDown(target, { code: "BracketLeft" })).toBe(true);
 		}
+		const button = document.body.appendChild(document.createElement("button"));
+		expect(fireEvent.keyDown(button, { code: "Space" })).toBe(true);
+		expect(commands.onTogglePlayback).not.toHaveBeenCalled();
+		button.remove();
+
 		const dialog = document.createElement("div");
 		dialog.setAttribute("role", "dialog");
 		document.body.append(dialog);
@@ -93,5 +98,67 @@ describe("Preview shortcut ownership", () => {
 		unmount();
 		fireEvent.keyDown(window, { code: "BracketLeft" });
 		expect(current.onSelectionStartRequested).toHaveBeenCalledTimes(1);
+	});
+
+	it("releases focus from range sliders, buttons, and selects after pointer use so Space plays immediately", async () => {
+		const commands = handlers();
+		renderHook(() => usePreviewKeyboardShortcuts(commands));
+
+		// 1. Range slider (e.g. volume): pointer drag releases focus on pointerup,
+		// and Space works even while focused on a range slider.
+		const slider = document.createElement("input");
+		slider.type = "range";
+		document.body.append(slider);
+		slider.focus();
+		expect(document.activeElement).toBe(slider);
+		fireEvent.keyDown(slider, { code: "Space" });
+		expect(commands.onTogglePlayback).toHaveBeenCalledTimes(1);
+		// Keyboard-focused slider still keeps ArrowRight for adjusting volume.
+		fireEvent.keyDown(slider, { code: "ArrowRight" });
+		expect(commands.onSeekBy).not.toHaveBeenCalled();
+
+		// Pointer interaction on slider blurs it on pointerup.
+		fireEvent.pointerDown(slider);
+		fireEvent.pointerUp(window);
+		await Promise.resolve();
+		expect(document.activeElement).not.toBe(slider);
+		fireEvent.keyDown(window, { code: "ArrowRight" });
+		expect(commands.onSeekBy).toHaveBeenCalledTimes(1);
+
+		// 2. Button (e.g. Mute / Loop / Step): pointer click releases focus so Space plays.
+		const button = document.createElement("button");
+		document.body.append(button);
+		button.focus();
+		fireEvent.pointerDown(button);
+		fireEvent.pointerUp(window);
+		await Promise.resolve();
+		expect(document.activeElement).not.toBe(button);
+		fireEvent.keyDown(window, { code: "Space" });
+		expect(commands.onTogglePlayback).toHaveBeenCalledTimes(2);
+
+		// 3. Select (e.g. Playback speed): keeps focus on pointerup (so dropdown stays open)
+		// and blurs on change so Space plays right after picking an option.
+		const select = document.createElement("select");
+		document.body.append(select);
+		select.focus();
+		fireEvent.pointerDown(select);
+		fireEvent.pointerUp(window);
+		await Promise.resolve();
+		expect(document.activeElement).toBe(select);
+		fireEvent.change(select);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(document.activeElement).not.toBe(select);
+
+		// 4. Text input keeps focus after pointer click so typing Space does not toggle playback.
+		const textInput = document.createElement("input");
+		textInput.type = "text";
+		document.body.append(textInput);
+		textInput.focus();
+		fireEvent.pointerDown(textInput);
+		fireEvent.pointerUp(window);
+		await Promise.resolve();
+		expect(document.activeElement).toBe(textInput);
+		fireEvent.keyDown(textInput, { code: "Space" });
+		expect(commands.onTogglePlayback).toHaveBeenCalledTimes(2);
 	});
 });

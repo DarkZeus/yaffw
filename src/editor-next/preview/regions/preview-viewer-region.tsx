@@ -35,8 +35,6 @@ export type PreviewViewerRegionProps = {
 	onRequestFullscreen: () => void;
 	onSyncPlayhead: () => void;
 	playbackRate: number;
-	playbackDisabled: boolean;
-	playbackRequested: boolean;
 	getPlayheadUs: () => MediaTimeUs;
 	subscribePlayheadUs: (listener: () => void) => () => void;
 	previewUrl: string;
@@ -44,7 +42,6 @@ export type PreviewViewerRegionProps = {
 	scrubFrameVisible: boolean;
 	videoRef: Ref<HTMLVideoElement>;
 	fullscreenRef: RefObject<HTMLDivElement | null>;
-	onTogglePlayback: () => void;
 	onPlayheadSeekRequested: (timeUs: MediaTimeUs) => void;
 };
 
@@ -64,12 +61,9 @@ export function PreviewViewerRegion({
 	onNativeWaiting,
 	onNativeSeeked,
 	onRequestFullscreen,
-	onTogglePlayback,
 	onPlayheadSeekRequested,
 	onSyncPlayhead,
 	playbackRate,
-	playbackDisabled,
-	playbackRequested,
 	getPlayheadUs,
 	subscribePlayheadUs,
 	previewUrl,
@@ -150,11 +144,8 @@ export function PreviewViewerRegion({
 					onSyncPlayhead={onSyncPlayhead}
 					previewUrl={previewUrl}
 					fullscreenRef={fullscreenRef}
-					playbackDisabled={playbackDisabled}
-					playbackRequested={playbackRequested}
 					getPlayheadUs={getPlayheadUs}
 					subscribePlayheadUs={subscribePlayheadUs}
-					onTogglePlayback={onTogglePlayback}
 					onPlayheadSeekRequested={onPlayheadSeekRequested}
 					scrubCanvasRef={scrubCanvasRef}
 					scrubFrameVisible={scrubFrameVisible}
@@ -201,11 +192,8 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 	onSyncPlayhead,
 	previewUrl,
 	fullscreenRef,
-	playbackDisabled,
-	playbackRequested,
 	getPlayheadUs,
 	subscribePlayheadUs,
-	onTogglePlayback,
 	onPlayheadSeekRequested,
 	scrubCanvasRef,
 	scrubFrameVisible,
@@ -223,11 +211,8 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 	onSyncPlayhead: () => void;
 	previewUrl: string;
 	fullscreenRef: PreviewViewerRegionProps["fullscreenRef"];
-	playbackDisabled: boolean;
-	playbackRequested: boolean;
 	getPlayheadUs: () => MediaTimeUs;
 	subscribePlayheadUs: (listener: () => void) => () => void;
-	onTogglePlayback: () => void;
 	onPlayheadSeekRequested: (timeUs: MediaTimeUs) => void;
 	scrubCanvasRef: PreviewViewerRegionProps["scrubCanvasRef"];
 	scrubFrameVisible: boolean;
@@ -250,11 +235,8 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 					<PreviewVideoSkin
 						durationUs={asset.durationUs}
 						fullscreenRef={fullscreenRef}
-						playbackDisabled={playbackDisabled}
-						playbackRequested={playbackRequested}
 						onChapterSelected={onChapterSelectionRequested}
 						onSeek={onPlayheadSeekRequested}
-						onTogglePlayback={onTogglePlayback}
 						getPlayheadUs={getPlayheadUs}
 						subscribePlayheadUs={subscribePlayheadUs}
 					>
@@ -274,6 +256,7 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 							preload="metadata"
 							ref={videoRef}
 							src={previewUrl || undefined}
+							tabIndex={-1}
 						/>
 
 						<canvas

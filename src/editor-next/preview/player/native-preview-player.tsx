@@ -380,12 +380,9 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 					onNativeWaiting={handleNativeWaiting}
 					onNativeSeeked={handleNativeSeeked}
 					onRequestFullscreen={requestFullscreen}
-					onTogglePlayback={togglePlaybackWithScrubPreview}
 					onPlayheadSeekRequested={seekToUsWithScrubPreview}
 					onSyncPlayhead={syncPlayheadWithNativeVideo}
 					playbackRate={playbackRate}
-					playbackDisabled={audioPlaybackState === "closed"}
-					playbackRequested={playbackRequested}
 					getPlayheadUs={getCommittedPlayheadUs}
 					subscribePlayheadUs={subscribePlayheadUs}
 					previewUrl={previewUrl}

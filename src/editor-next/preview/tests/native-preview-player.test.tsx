@@ -215,12 +215,13 @@ describe("NativePreviewPlayer", () => {
 				"Preview for clip.mp4",
 			) as HTMLVideoElement;
 			const header = screen.getByLabelText("Preview viewer header");
-			fireEvent.click(screen.getByRole("button", { name: "Play preview" }));
+			expect(screen.queryByRole("button", { name: "Play preview" })).toBeNull();
+			fireEvent.click(screen.getByRole("button", { name: "Play" }));
 			expect(play).toHaveBeenCalledOnce();
 			expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
 			expect(header.querySelector(".text-workbench-progress")).toBeNull();
 
-			fireEvent.click(screen.getByRole("button", { name: "Pause preview" }));
+			fireEvent.click(screen.getByRole("button", { name: "Pause" }));
 			expect(video.paused).toBe(true);
 			fireEvent.play(video);
 			fireEvent.playing(video);
@@ -233,8 +234,8 @@ describe("NativePreviewPlayer", () => {
 			await act(async () => first.resolve());
 			expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
 			expect(
-				screen.getByRole("button", { name: "Pause preview" }),
-			).toBeTruthy();
+				screen.queryByRole("button", { name: "Pause preview" }),
+			).toBeNull();
 			expect(header.querySelector(".text-workbench-progress")).toBeNull();
 			expect(video.paused).toBe(false);
 
@@ -282,7 +283,7 @@ describe("NativePreviewPlayer", () => {
 			await act(async () => start.resolve());
 			expect(engine.getPlaybackState()).toBe("paused");
 			expect(play).not.toHaveBeenCalled();
-			expect(screen.getByRole("button", { name: "Play preview" })).toBeTruthy();
+			expect(screen.getByRole("button", { name: "Play" })).toBeTruthy();
 		},
 	);
 
@@ -348,7 +349,7 @@ describe("NativePreviewPlayer", () => {
 			engine.setPlaybackState("playing");
 		});
 		expect(play).toHaveBeenCalledTimes(2);
-		fireEvent.click(screen.getByRole("button", { name: "Pause preview" }));
+		fireEvent.click(screen.getByRole("button", { name: "Pause" }));
 		await act(async () => follower.resolve());
 		expect(video.paused).toBe(true);
 		expect(engine.getPlaybackState()).toBe("paused");
@@ -376,13 +377,10 @@ describe("NativePreviewPlayer", () => {
 		await screen.findByText(
 			"Preview audio is unavailable. Close and reopen the file to restore audio.",
 		);
-		const viewer = screen.getByRole<HTMLButtonElement>("button", {
-			name: "Play preview",
-		});
 		const transport = screen.getByRole<HTMLButtonElement>("button", {
 			name: "Play",
 		});
-		expect(viewer.disabled).toBe(true);
+		expect(screen.queryByRole("button", { name: "Play preview" })).toBeNull();
 		expect(transport.disabled).toBe(true);
 		fireEvent.keyDown(document, { key: "k", code: "KeyK" });
 		expect(play).not.toHaveBeenCalled();
@@ -391,7 +389,22 @@ describe("NativePreviewPlayer", () => {
 		).not.toHaveBeenCalled();
 	});
 
-	it("routes viewer play, pause, and seek through the audio-master transport", async () => {
+	it("does not expose a play button or click-to-play gesture inside the video player", () => {
+		renderPlayer();
+		const video = screen.getByLabelText(
+			"Preview for clip.mp4",
+		) as HTMLVideoElement;
+		expect(video.tabIndex).toBe(-1);
+		expect(screen.queryByRole("button", { name: "Play preview" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Pause preview" })).toBeNull();
+
+		fireEvent.pointerDown(video, { pointerId: 1, pointerType: "mouse" });
+		fireEvent.pointerUp(video, { pointerId: 1, pointerType: "mouse" });
+		fireEvent.click(video);
+		expect(play).not.toHaveBeenCalled();
+	});
+
+	it("routes viewer seek and transport play/pause through the audio-master transport", async () => {
 		vi.stubGlobal("AudioContext", class AudioContext {});
 		preparePreviewAudioResourcesMock.mockImplementation(async (request) =>
 			createPreparedPreviewAudioResourcesForRequest(request),
@@ -409,7 +422,7 @@ describe("NativePreviewPlayer", () => {
 			scrubPreviewMockState.providers[0]?.requestFrame,
 		).toHaveBeenCalledWith(1_000_000, { priority: "final" });
 		expect(video.currentTime).toBe(0);
-		fireEvent.click(screen.getByRole("button", { name: "Play preview" }));
+		fireEvent.click(screen.getByRole("button", { name: "Play" }));
 		await waitFor(() => {
 			expect(
 				adapterMockState.previewAudioEngines[0]?.play,
@@ -419,9 +432,9 @@ describe("NativePreviewPlayer", () => {
 			).toHaveBeenCalledWith(1);
 		});
 		expect(video.muted).toBe(true);
-		fireEvent.click(screen.getByRole("button", { name: "Pause preview" }));
+		fireEvent.click(screen.getByRole("button", { name: "Pause" }));
 		expect(adapterMockState.previewAudioEngines[0]?.pause).toHaveBeenCalled();
-		expect(screen.getByRole("button", { name: "Play preview" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Play" })).toBeTruthy();
 	});
 
 	it("requests the start frame when replaying from the end, even if paused before playback", async () => {
@@ -432,7 +445,7 @@ describe("NativePreviewPlayer", () => {
 			key: "End",
 			code: "End",
 		});
-		fireEvent.click(screen.getByRole("button", { name: "Play preview" }));
+		fireEvent.click(screen.getByRole("button", { name: "Play" }));
 		expect(
 			scrubPreviewMockState.providers[0]?.requestFrame,
 		).toHaveBeenLastCalledWith(0, { priority: "final" });
