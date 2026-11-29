@@ -60,12 +60,7 @@ export function createPreviewAudioGraph(
 	const mix = audioContext.createGain();
 	configurePreviewAudioOutputChannels(mix, outputChannelCount);
 	mix.connect(outputGain);
-	const combinedTap = createPreviewAudioMeterTapState({
-		audioContext,
-		channelCount: outputChannelCount,
-		labels: createPreviewMeterChannelLabels(outputChannelCount),
-		sourceNode: mix,
-	});
+	let combinedTap: PreviewAudioMeterTapState | null = null;
 	const tracks = resources.map((resource) => {
 		const gainNode = audioContext.createGain();
 		const transition = createPreviewGainTransition(gainNode.gain, 0);
@@ -78,16 +73,14 @@ export function createPreviewAudioGraph(
 			volumeGain: 1,
 			channelMode: "preserve" as AudioTrackChannelMode,
 			routes: new Map<AudioTrackChannelMode, PreviewAudioTrackChannelRouting>(),
-			meterTap: createPreviewAudioTrackMeterTapState({
-				audioContext,
-				channelMode: "preserve",
-				gainNode,
-				resource,
-			}),
+			meterTap: null as PreviewAudioMeterTapState | null,
 		};
 	});
+	const tracksById = new Map(
+		tracks.map((track) => [track.resource.trackId, track]),
+	);
 	function destination(trackId: string, buffer: AudioBuffer) {
-		const track = tracks.find((t) => t.resource.trackId === trackId);
+		const track = tracksById.get(trackId);
 		if (!track) throw new Error(`Missing Preview audio graph for ${trackId}.`);
 		if (track.resource.numberOfChannels !== buffer.numberOfChannels) {
 			track.resource = {
@@ -96,13 +89,10 @@ export function createPreviewAudioGraph(
 			};
 			for (const route of track.routes.values()) route.dispose();
 			track.routes.clear();
-			disposePreviewAudioMeterTapState(track.meterTap);
-			track.meterTap = createPreviewAudioTrackMeterTapState({
-				audioContext,
-				channelMode: track.channelMode,
-				gainNode: track.gainNode,
-				resource: track.resource,
-			});
+			if (track.meterTap !== null) {
+				disposePreviewAudioMeterTapState(track.meterTap);
+				track.meterTap = null;
+			}
 		}
 		const mode =
 			track.channelMode === "auto-one-sided-stereo"
@@ -148,13 +138,10 @@ export function createPreviewAudioGraph(
 			}
 			for (const route of track.routes.values()) route.dispose();
 			track.routes.clear();
-			disposePreviewAudioMeterTapState(track.meterTap);
-			track.meterTap = createPreviewAudioTrackMeterTapState({
-				audioContext,
-				channelMode: mode,
-				gainNode: track.gainNode,
-				resource: track.resource,
-			});
+			if (track.meterTap !== null) {
+				disposePreviewAudioMeterTapState(track.meterTap);
+				track.meterTap = null;
+			}
 			return true;
 		},
 		setTrackGain(
@@ -188,21 +175,29 @@ export function createPreviewAudioGraph(
 						status: "unavailable",
 						trackId,
 					};
-				} else if (track.meterTap.status === "unavailable") {
-					trackStates[trackId] = {
-						reason: track.meterTap.reason,
-						status: "unavailable",
-						trackId,
-					};
 				} else {
-					trackStates[trackId] = {
-						channels: readPreviewAudioMeterTapChannels({
-							playing,
-							tap: track.meterTap.tap,
-						}),
-						status: "ready",
-						trackId,
-					};
+					track.meterTap ??= createPreviewAudioTrackMeterTapState({
+						audioContext,
+						channelMode: track.channelMode,
+						gainNode: track.gainNode,
+						resource: track.resource,
+					});
+					if (track.meterTap.status === "unavailable") {
+						trackStates[trackId] = {
+							reason: track.meterTap.reason,
+							status: "unavailable",
+							trackId,
+						};
+					} else {
+						trackStates[trackId] = {
+							channels: readPreviewAudioMeterTapChannels({
+								playing,
+								tap: track.meterTap.tap,
+							}),
+							status: "ready",
+							trackId,
+						};
+					}
 				}
 			}
 
@@ -215,15 +210,27 @@ export function createPreviewAudioGraph(
 					},
 				};
 			}
+			combinedTap ??= createPreviewAudioMeterTapState({
+				audioContext,
+				channelCount: outputChannelCount,
+				labels: createPreviewMeterChannelLabels(outputChannelCount),
+				sourceNode: mix,
+			});
 			if (combinedTap.status === "unavailable")
 				return { trackStates, combinedState: combinedTap };
 
-			const reasons = tracks
-				.filter(
-					(track) =>
-						track.monitorGain > 0 && failures.has(track.resource.trackId),
-				)
-				.map((track) => failures.get(track.resource.trackId));
+			let reasons: string[] | null = null;
+			if (failures.size > 0) {
+				for (const track of tracks) {
+					if (track.monitorGain > 0) {
+						const reason = failures.get(track.resource.trackId);
+						if (reason !== undefined) {
+							reasons ??= [];
+							reasons.push(reason);
+						}
+					}
+				}
+			}
 			return {
 				trackStates,
 				combinedState: {
@@ -232,8 +239,8 @@ export function createPreviewAudioGraph(
 						playing,
 						tap: combinedTap.tap,
 					}),
-					partial: reasons.length > 0,
-					reason: reasons.length
+					partial: reasons !== null,
+					reason: reasons
 						? `Some monitored tracks are unavailable: ${reasons.join(", ")}`
 						: undefined,
 				},
@@ -246,10 +253,16 @@ export function createPreviewAudioGraph(
 				track.transition.dispose(time);
 				for (const route of track.routes.values()) route.dispose();
 				track.routes.clear();
-				disposePreviewAudioMeterTapState(track.meterTap);
+				if (track.meterTap !== null) {
+					disposePreviewAudioMeterTapState(track.meterTap);
+					track.meterTap = null;
+				}
 				track.gainNode.disconnect?.();
 			}
-			disposePreviewAudioMeterTapState(combinedTap);
+			if (combinedTap !== null) {
+				disposePreviewAudioMeterTapState(combinedTap);
+				combinedTap = null;
+			}
 			mix.disconnect?.();
 			outputGain.disconnect?.();
 		},

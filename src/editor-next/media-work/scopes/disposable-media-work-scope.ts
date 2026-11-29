@@ -8,19 +8,13 @@ export type DisposableMediaWorkScope = {
 	dispose: () => Promise<void>;
 	/** Pass as a Mediabunny source's `handleUnhandledError` option. */
 	handleUnhandledSourceError: (error: unknown) => void;
-	registerCancellable: <T extends { cancel: () => Awaitable<void> }>(
-		resource: T,
-	) => T;
-	registerClosable: <T extends { close: () => Awaitable<void> }>(
-		resource: T,
-	) => T;
 	registerCleanup: (cleanup: DisposableMediaCleanup) => void;
 	registerDisposable: <T extends { dispose: () => Awaitable<void> }>(
 		resource: T,
 	) => T;
 };
 
-export function createDisposableMediaWorkScope(
+function createDisposableMediaWorkScope(
 	handleUnhandledSourceError: (error: unknown) => void,
 ): DisposableMediaWorkScope {
 	const cleanups: DisposableMediaCleanup[] = [];
@@ -73,18 +67,6 @@ export function createDisposableMediaWorkScope(
 	return {
 		dispose,
 		handleUnhandledSourceError,
-		registerCancellable<T extends { cancel: () => Awaitable<void> }>(
-			resource: T,
-		) {
-			registerCleanup(() => resource.cancel());
-
-			return resource;
-		},
-		registerClosable<T extends { close: () => Awaitable<void> }>(resource: T) {
-			registerCleanup(() => resource.close());
-
-			return resource;
-		},
 		registerCleanup,
 		registerDisposable<T extends { dispose: () => Awaitable<void> }>(
 			resource: T,

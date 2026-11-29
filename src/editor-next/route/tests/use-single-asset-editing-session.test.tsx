@@ -141,6 +141,7 @@ describe("useSingleAssetEditingSession", () => {
 		await act(async () => {
 			await emptyCommands?.importLocalFile(source);
 		});
+		expect(sessionRef.current?.commands).toBe(emptyCommands);
 		const scope = sessionRef.current?.preview?.cleanupScope;
 		await act(async () => {
 			await emptyCommands?.importLocalFile(
@@ -381,7 +382,7 @@ describe("useSingleAssetEditingSession", () => {
 		};
 		render(
 			<SingleAssetEditingSessionProbe
-				defaultExportRunner={{ cancelSupported: true, run }}
+				defaultExportRunner={{ run }}
 				deliverGeneratedMedia={deliverGeneratedMedia}
 				sessionRef={sessionRef}
 			/>,
@@ -475,7 +476,6 @@ function SingleAssetEditingSessionProbe({
 		createExportJobId,
 		createGeneratedMediaId,
 		defaultExportRunner: defaultExportRunner ?? {
-			cancelSupported: true,
 			run: async () => ({
 				blob:
 					generatedBlob ?? new Blob(["generated media"], { type: "video/mp4" }),

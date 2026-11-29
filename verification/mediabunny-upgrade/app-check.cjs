@@ -219,7 +219,7 @@ function eventAlignment(file) {
 				await page.waitForFunction(
 					() =>
 						document.querySelectorAll(
-							'.selection-waveform-surface[data-renderer="wavesurfer"][data-sample-count="8192"]',
+							'.selection-waveform-surface[data-renderer="canvas"][data-sample-count="8192"]',
 						).length === 2,
 				);
 				await button("Play").click();

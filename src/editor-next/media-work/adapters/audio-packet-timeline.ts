@@ -44,8 +44,13 @@ const TYPICAL_DURATION_WINDOW = 64;
  */
 export class AudioPacketTimeline {
 	private readonly ranges: AudioPacketRange[] = [];
-	private readonly recentDurations: number[] = [];
+	private readonly recentDurations = new Float64Array(TYPICAL_DURATION_WINDOW);
+	private readonly sortScratch = new Float64Array(TYPICAL_DURATION_WINDOW);
+	private recentDurationCount = 0;
+	private recentDurationWriteIndex = 0;
+	private cachedTypicalDuration: number | null | undefined = undefined;
 	private cachedGaps: AudioPacketRange[] | null = null;
+	private sorted = true;
 
 	constructor(private readonly options: AudioPacketTimelineOptions) {}
 
@@ -54,6 +59,9 @@ export class AudioPacketTimeline {
 		const previous = this.ranges.at(-1);
 		if (previous?.startSeconds === range.startSeconds) {
 			return;
+		}
+		if (previous && range.startSeconds < previous.startSeconds) {
+			this.sorted = false;
 		}
 		// Matroska can leave a cluster's final compressed packet duration unknown
 		// (zero). Its encoded audio still exists. Infer the declared extent from
@@ -66,26 +74,28 @@ export class AudioPacketTimeline {
 			range.startSeconds > previous.startSeconds
 		) {
 			previous.endSeconds = range.startSeconds;
-			this.recentDurations.push(previous.endSeconds - previous.startSeconds);
+			this.recordDuration(previous.endSeconds - previous.startSeconds);
 		}
 		this.cachedGaps = null;
 		this.ranges.push(range);
 		if (range.endSeconds > range.startSeconds) {
-			this.recentDurations.push(range.endSeconds - range.startSeconds);
-		}
-		while (this.recentDurations.length > TYPICAL_DURATION_WINDOW) {
-			this.recentDurations.shift();
+			this.recordDuration(range.endSeconds - range.startSeconds);
 		}
 	}
 
 	sort() {
+		if (this.sorted) {
+			return;
+		}
 		this.cachedGaps = null;
 		this.ranges.sort((left, right) => left.startSeconds - right.startSeconds);
+		this.sorted = true;
 	}
 
 	clear() {
 		this.cachedGaps = null;
 		this.ranges.length = 0;
+		this.sorted = true;
 	}
 
 	/** Packet ranges as declared by the demuxer, which decoding follows. */
@@ -191,23 +201,42 @@ export class AudioPacketTimeline {
 		this.ranges.length = 0;
 		if (predecessor) {
 			this.ranges.push(predecessor);
+			const firstFuture = futureRanges[0];
+			if (firstFuture && predecessor.startSeconds > firstFuture.startSeconds) {
+				this.sorted = false;
+			}
 		}
 		this.ranges.push(...futureRanges);
+	}
+
+	private recordDuration(duration: number) {
+		this.recentDurations[this.recentDurationWriteIndex] = duration;
+		this.recentDurationWriteIndex =
+			(this.recentDurationWriteIndex + 1) % TYPICAL_DURATION_WINDOW;
+		if (this.recentDurationCount < TYPICAL_DURATION_WINDOW) {
+			this.recentDurationCount += 1;
+		}
+		this.cachedTypicalDuration = undefined;
 	}
 
 	private typicalGapSpanningDuration() {
 		if (
 			!this.options.packetDurationsMaySpanGaps ||
-			this.recentDurations.length === 0
+			this.recentDurationCount === 0
 		) {
 			return null;
 		}
+		if (this.cachedTypicalDuration !== undefined) {
+			return this.cachedTypicalDuration;
+		}
 
-		const sorted = [...this.recentDurations].sort(
-			(left, right) => left - right,
-		);
+		const sorted = this.sortScratch.subarray(0, this.recentDurationCount);
+		sorted.set(this.recentDurations.subarray(0, this.recentDurationCount));
+		sorted.sort();
 		// The lower median ignores a gap-spanning outlier even among two packets.
-		return sorted[Math.floor((sorted.length - 1) / 2)] ?? null;
+		this.cachedTypicalDuration =
+			sorted[Math.floor((this.recentDurationCount - 1) / 2)] ?? null;
+		return this.cachedTypicalDuration;
 	}
 }
 

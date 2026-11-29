@@ -1,8 +1,4 @@
 import {
-	type ExportRangeAccuracyReport,
-	classifyExportRangeAccuracy,
-} from "./export-correctness";
-import {
 	type OutputSettings,
 	type ReadyMediaAsset,
 	type ResolvedOutputPlan,
@@ -21,17 +17,14 @@ export type PlannedOutput = {
 	videoCodec: string;
 };
 
-export type ExportMethodKey = "best-effort" | "fast" | "precision";
+export type ExportMethodKey = "best-effort" | "fast";
 
 export type ExportMethod = {
 	key: ExportMethodKey;
 	label: string;
 };
 
-export type ExportPrecisionKey =
-	| "best-effort"
-	| "full-asset"
-	| "proven-precise";
+export type ExportPrecisionKey = "best-effort" | "full-asset";
 
 export type ExportPrecision = {
 	key: ExportPrecisionKey;
@@ -54,16 +47,12 @@ export type ExportCapabilityReview =
 			technicalDetails: string;
 	  };
 
-type ExportCapabilityPlanningAsset = Pick<
-	ReadyMediaAsset,
-	"durationUs" | "frameTiming"
->;
+type ExportCapabilityPlanningAsset = Pick<ReadyMediaAsset, "durationUs">;
 
 type PlanDefaultExportCapabilityOptions = {
 	asset: ExportCapabilityPlanningAsset;
 	outputSettings: OutputSettings;
 	output: ResolvedOutputPlanResult;
-	rangeAccuracy?: ExportRangeAccuracyReport;
 	runtime: RuntimeSupport;
 	selection: Selection;
 };
@@ -72,7 +61,6 @@ export function planDefaultExportCapability({
 	asset,
 	outputSettings,
 	output,
-	rangeAccuracy,
 	runtime,
 	selection,
 }: PlanDefaultExportCapabilityOptions): ExportCapabilityReview {
@@ -125,31 +113,6 @@ export function planDefaultExportCapability({
 		};
 	}
 
-	const selectedRangeAccuracy =
-		rangeAccuracy ??
-		classifyExportRangeAccuracy({
-			frameTiming: asset.frameTiming,
-			selection,
-			sourceDurationUs: asset.durationUs,
-		});
-
-	if (selectedRangeAccuracy.kind === "proven-precise") {
-		return {
-			method: {
-				key: "precision",
-				label: "Verified export",
-			},
-			plannedOutput,
-			precision: {
-				key: "proven-precise",
-				label: "Boundaries verified",
-			},
-			reason: selectedRangeAccuracy.reason,
-			resolvedOutput,
-			supported: true,
-		};
-	}
-
 	return {
 		method: {
 			key: "best-effort",
@@ -160,7 +123,9 @@ export function planDefaultExportCapability({
 			key: "best-effort",
 			label: "Boundaries unverified",
 		},
-		reason: selectedRangeAccuracy.reason,
+		reason: usingDefaultOutputSettings
+			? "The current selection trims the asset, so export will use the default output profile for the selected range."
+			: "The current selection trims the asset, so export will use the selected output plan for the selected range.",
 		resolvedOutput,
 		supported: true,
 	};

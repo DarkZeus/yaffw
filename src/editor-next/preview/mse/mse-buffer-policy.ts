@@ -25,7 +25,7 @@ export function planMseVideoEviction({
 	currentTime,
 	guardSeconds,
 }: {
-	appended: readonly AppendedFragment[];
+	appended: Iterable<AppendedFragment>;
 	nextIndex: number;
 	currentTime: number;
 	guardSeconds: number;

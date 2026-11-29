@@ -160,18 +160,14 @@ describe("SelectionTimeline live playhead render isolation", () => {
 	});
 });
 
-it("keeps the shared Selection controls when the waveform renderer fails", async () => {
-	const { default: WaveSurfer } = await import("wavesurfer.js");
-	vi.spyOn(WaveSurfer, "create").mockImplementation(() => {
-		throw new Error("Waveform renderer failed to initialize");
-	});
+it("renders the canvas waveform and keeps shared Selection controls", async () => {
 	const view = render(createTimelineElement({ playheadUs: 0 }));
 	await waitFor(() => {
 		expect(
 			screen
 				.getByLabelText("Voice waveform detail")
 				.getAttribute("data-renderer"),
-		).toBe("fallback");
+		).toBe("canvas");
 	});
 	expect(screen.getByLabelText("Selection start handle")).toBeTruthy();
 	expect(screen.getByLabelText("Selection end handle")).toBeTruthy();

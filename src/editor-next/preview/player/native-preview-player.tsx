@@ -25,20 +25,16 @@ import { usePreviewAudioResources } from "../../audio/engine/use-preview-audio-r
 import { usePreviewMeteringSource } from "../../audio/meters/preview-metering-provider";
 import type { PreviewAudioEngine } from "../../audio/types/preview-audio-engine.types";
 import type { ActiveMediaAssetCleanupScope } from "../../media-work/scopes/active-media-asset-cleanup-scope";
+import { SelectionTimeline } from "../../selection/timeline/selection-timeline";
 import { EditorWorkbenchLayout } from "../../workbench/frame/editor-workbench-layout";
 import type { WorkbenchInspectorPanels } from "../../workbench/frame/workbench-layout-model";
 import { usePreviewKeyboardShortcuts } from "../keyboard/preview-keyboard-shortcuts";
 import { usePreviewVideoSource } from "../mse/use-preview-video-source";
-import { PreviewSelectionWaveformRegion } from "../regions/preview-selection-waveform-region";
 import { PreviewTransportRegion } from "../regions/preview-transport-region";
 import { PreviewViewerRegion } from "../regions/preview-viewer-region";
 import { useScrubPreview } from "../scrub/use-scrub-preview";
 import { resolvePreviewClockMode } from "../transport/preview-clock-mode";
-import { createPreviewMediaTransport } from "../transport/preview-media-transport";
-import {
-	type PreviewMediaTransportHandle,
-	useNativePreviewTransport,
-} from "../transport/use-native-preview-transport";
+import { useNativePreviewTransport } from "../transport/use-native-preview-transport";
 
 const EMPTY_AUDIO_PREVIEW_PREPARING_TRACK_IDS = new Set<string>();
 
@@ -50,7 +46,6 @@ export type NativePreviewPlayerProps = {
 	inspector?: WorkbenchInspectorPanels;
 	audioMix?: AudioMix;
 	onAudioTrackIncludedChange?: (trackId: string, include: boolean) => void;
-	onPreviewPlayheadChange?: (playheadUs: MediaTimeUs) => void;
 	onSelectionEndRequested: (playheadUs: MediaTimeUs) => void;
 	onSelectionRangeMoveRequested: (deltaUs: MediaTimeUs) => void;
 	onSelectionResetRequested: () => void;
@@ -70,7 +65,6 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 	inspector,
 	audioMix = createDefaultAudioMix(asset),
 	onAudioTrackIncludedChange,
-	onPreviewPlayheadChange,
 	onSelectionEndRequested,
 	onSelectionRangeMoveRequested,
 	onSelectionReplaceRequested,
@@ -86,17 +80,16 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 	const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(
 		null,
 	);
-	const mediaTransportRef = useRef<PreviewMediaTransportHandle | null>(null);
 	const setVideoRef = useCallback((video: HTMLVideoElement | null) => {
 		videoRef.current = video;
 		setVideoElement(video);
-		mediaTransportRef.current = video
-			? createPreviewMediaTransport(video)
-			: null;
 	}, []);
 	const fullscreenRef = useRef<HTMLDivElement | null>(null);
 	const previewAudioEngineRef = useRef<PreviewAudioEngine | null>(null);
-	const audioMixRef = useRef(audioMix);
+	const audioMonitoringRef = useRef<PreviewAudioMonitoringSnapshot>({
+		status: "idle",
+		engine: "unavailable",
+	});
 	const audioMonitoringStatusRef = useRef<PreviewAudioMonitoringStatus>("idle");
 	const getPlaybackRateRef = useRef<() => number>(() => 1);
 	const getPlayheadUsRef = useRef<() => MediaTimeUs>(() => 0);
@@ -127,19 +120,28 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 			status: "idle",
 			engine: "unavailable",
 		});
+	const notifyPreviewMeteringListeners = useCallback(() => {
+		for (const listener of previewMeteringPlaybackStateListenersRef.current) {
+			listener();
+		}
+	}, []);
 	const reportAudioMonitoring = useCallback(
 		(snapshot: PreviewAudioMonitoringSnapshot) => {
-			setAudioMonitoring((previous) =>
+			const previous = audioMonitoringRef.current;
+			if (
 				previous.status === snapshot.status &&
 				previous.engine === snapshot.engine
-					? previous
-					: snapshot,
-			);
+			) {
+				return;
+			}
+			audioMonitoringRef.current = snapshot;
+			audioMonitoringStatusRef.current = snapshot.status;
+			setAudioMonitoring(snapshot);
+			notifyPreviewMeteringListeners();
 		},
-		[],
+		[notifyPreviewMeteringListeners],
 	);
 	const audioMonitoringStatus = audioMonitoring.status;
-	audioMixRef.current = audioMix;
 	audioMonitoringStatusRef.current = audioMonitoringStatus;
 
 	const audioPreviewTransportSupported = canUsePreviewAudioEngine(asset);
@@ -191,6 +193,7 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 	});
 
 	const {
+		getCommittedPlayheadUs,
 		getPlaybackRate,
 		getPlayheadUs,
 		handleEnded,
@@ -204,12 +207,12 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 		recoverAudio,
 		muted,
 		playbackRate,
-		playheadUs,
 		previewScrubToUs,
 		seekWithScrubPreview,
 		selectionLoopEnabled,
 		setPreviewPlaybackRate,
 		setPreviewVolume,
+		subscribePlayheadUs,
 		syncPlayheadWithNativeVideo,
 		toggleMuted,
 		togglePlayback,
@@ -226,7 +229,7 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 		scrubPreview,
 		selection,
 		source,
-		videoRef: mediaTransportRef,
+		videoRef,
 	});
 	const {
 		requestFrame: requestScrubFrame,
@@ -312,14 +315,17 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 		}
 
 		previewMeteringIsPlayingRef.current = isPlaying;
-		for (const listener of previewMeteringPlaybackStateListenersRef.current) {
-			listener();
-		}
-	}, [isPlaying]);
+		notifyPreviewMeteringListeners();
+	}, [isPlaying, notifyPreviewMeteringListeners]);
 
 	useEffect(() => {
-		onPreviewPlayheadChange?.(playheadUs);
-	}, [onPreviewPlayheadChange, playheadUs]);
+		const engine = previewAudioEngineRef.current;
+		if (!engine || audioMonitoring.engine === "unavailable") {
+			return;
+		}
+
+		return engine.subscribe(notifyPreviewMeteringListeners);
+	}, [audioMonitoring.engine, notifyPreviewMeteringListeners]);
 
 	usePreviewAudioMonitoringLifecycle({
 		activeMediaAssetCleanupScope,
@@ -380,7 +386,8 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 					playbackRate={playbackRate}
 					playbackDisabled={audioPlaybackState === "closed"}
 					playbackRequested={playbackRequested}
-					playheadUs={playheadUs}
+					getPlayheadUs={getCommittedPlayheadUs}
+					subscribePlayheadUs={subscribePlayheadUs}
 					previewUrl={previewUrl}
 					scrubCanvasRef={scrubPreview.canvasRef}
 					scrubFrameVisible={scrubPreview.visible}
@@ -406,25 +413,30 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 				/>
 			}
 			selection={
-				<PreviewSelectionWaveformRegion
-					activeMediaAssetCleanupScope={activeMediaAssetCleanupScope}
-					audioMix={audioMix}
-					audioPreviewPreparingTrackIds={audioPreviewPreparingTrackIds}
-					asset={asset}
-					onAudioTrackIncludedChange={onAudioTrackIncludedChange}
-					onPlayheadPreviewRequested={previewPlayheadWithScrub}
-					onPlayheadSeekRequested={seekToUsWithScrubPreview}
-					onSelectionEndCommitRequested={onSelectionEndRequested}
-					onSelectionRangeMoveRequested={onSelectionRangeMoveRequested}
-					onSelectionResetRequested={onSelectionResetRequested}
-					onSelectionStartCommitRequested={onSelectionStartRequested}
-					playheadUs={playheadUs}
-					playheadUpdatesAreLive={isPlaying}
-					readLivePlayheadUs={getPlayheadUs}
-					selection={selection}
-					selectionEditingDisabled={selectionEditingDisabled}
-					source={source}
-				/>
+				<section
+					aria-label="Workbench selection region"
+					className="h-full min-h-0 overflow-auto"
+				>
+					<SelectionTimeline
+						activeMediaAssetCleanupScope={activeMediaAssetCleanupScope}
+						audioMix={audioMix}
+						audioPreviewPreparingTrackIds={audioPreviewPreparingTrackIds}
+						asset={asset}
+						onAudioTrackIncludedChange={onAudioTrackIncludedChange}
+						onPlayheadPreviewRequested={previewPlayheadWithScrub}
+						onPlayheadSeekRequested={seekToUsWithScrubPreview}
+						onSelectionEndCommitRequested={onSelectionEndRequested}
+						onSelectionRangeMoveRequested={onSelectionRangeMoveRequested}
+						onSelectionResetRequested={onSelectionResetRequested}
+						onSelectionStartCommitRequested={onSelectionStartRequested}
+						playheadUpdatesAreLive={isPlaying}
+						readLivePlayheadUs={getPlayheadUs}
+						subscribePlayheadUs={subscribePlayheadUs}
+						selection={selection}
+						selectionEditingDisabled={selectionEditingDisabled}
+						source={source}
+					/>
+				</section>
 			}
 		/>
 	);

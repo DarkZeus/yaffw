@@ -12,10 +12,9 @@ import {
 	type ScrubFrameRequestOptions,
 	createMediabunnyScrubFrameProvider,
 } from "./mediabunny-scrub-frame-provider";
-import {
-	type ScrubFrameCache,
-	createScrubFrameCache,
-} from "./scrub-frame-cache";
+import type { ScrubCanvas } from "./scrub-canvas";
+
+const MAX_SCRUB_FRAME_ALIASES = 256;
 
 type ScrubTarget = {
 	awaitingNativeSeek: boolean;
@@ -24,7 +23,7 @@ type ScrubTarget = {
 };
 
 type ScrubSession = {
-	cache: ScrubFrameCache;
+	frameAliases: Map<MediaTimeUs, ScrubCanvas>;
 	provider: ScrubFrameProvider;
 	target: ScrubTarget | null;
 };
@@ -60,7 +59,7 @@ export function useScrubPreview({
 	const primaryVideoTrack = asset.tracks.video[0];
 
 	useEffect(() => {
-		const cache = createScrubFrameCache();
+		const frameAliases = new Map<MediaTimeUs, ScrubCanvas>();
 		setVisible(false);
 
 		const provider = createMediabunnyScrubFrameProvider({
@@ -78,7 +77,7 @@ export function useScrubPreview({
 					return;
 				}
 
-				cache.set(target.timestampUs, frame.canvas);
+				rememberFrameAlias(frameAliases, target.timestampUs, frame.canvas);
 				if (drawScrubFrame(canvasRef.current, frame.canvas)) {
 					setVisible(true);
 				}
@@ -88,14 +87,14 @@ export function useScrubPreview({
 			},
 			source,
 		});
-		const session: ScrubSession = { cache, provider, target: null };
+		const session: ScrubSession = { frameAliases, provider, target: null };
 		sessionRef.current = session;
 		provider.warm();
 
 		const dispose = () => {
 			if (sessionRef.current === session) sessionRef.current = null;
 			provider.dispose();
-			cache.clear();
+			frameAliases.clear();
 		};
 		const registration = activeMediaAssetCleanupScope?.registerCleanup(dispose);
 
@@ -128,7 +127,7 @@ export function useScrubPreview({
 			const requestId = session.provider.requestFrame(timestampUs, options);
 			session.target = { awaitingNativeSeek: false, requestId, timestampUs };
 
-			const cached = session.cache.get(timestampUs);
+			const cached = readFrameAlias(session.frameAliases, timestampUs);
 			if (cached && drawScrubFrame(canvasRef.current, cached)) {
 				setVisible(true);
 			}
@@ -169,6 +168,40 @@ export function useScrubPreview({
 		requestFrame,
 		visible,
 	};
+}
+
+function rememberFrameAlias(
+	aliases: Map<MediaTimeUs, ScrubCanvas>,
+	timestampUs: MediaTimeUs,
+	canvas: ScrubCanvas,
+) {
+	aliases.delete(timestampUs);
+	aliases.set(timestampUs, canvas);
+	while (aliases.size > MAX_SCRUB_FRAME_ALIASES) {
+		const oldestKey = aliases.keys().next().value;
+		if (oldestKey === undefined) break;
+		aliases.delete(oldestKey);
+	}
+}
+
+function readFrameAlias(
+	aliases: Map<MediaTimeUs, ScrubCanvas>,
+	timestampUs: MediaTimeUs,
+): ScrubCanvas | null {
+	const canvas = aliases.get(timestampUs);
+	if (!canvas) {
+		return null;
+	}
+	if (
+		sourceDimension(canvas, "width") <= 0 ||
+		sourceDimension(canvas, "height") <= 0
+	) {
+		aliases.delete(timestampUs);
+		return null;
+	}
+	aliases.delete(timestampUs);
+	aliases.set(timestampUs, canvas);
+	return canvas;
 }
 
 function drawScrubFrame(

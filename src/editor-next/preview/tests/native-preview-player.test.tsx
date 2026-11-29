@@ -9,12 +9,7 @@ import {
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultAudioMix } from "@/editor-core/audio-mix";
-import type {
-	AudioMix,
-	MediaTimeUs,
-	ReadyMediaAsset,
-	Selection,
-} from "@/editor-core/model";
+import type { AudioMix, ReadyMediaAsset, Selection } from "@/editor-core/model";
 import { PreviewAudioMonitoringProvider } from "../../audio/engine/preview-audio-monitoring-provider";
 import { PreviewMeteringProvider } from "../../audio/meters/preview-metering-provider";
 import { AudioPanel } from "../../audio/panel/audio-panel";
@@ -30,7 +25,6 @@ const adapterMockState = vi.hoisted(() => ({
 	previewAudioEngines: [] as Array<{
 		destroy: ReturnType<typeof vi.fn>;
 		getCurrentTime: ReturnType<typeof vi.fn>;
-		getPresentationTime: ReturnType<typeof vi.fn>;
 		getPlaybackState: () => PreviewAudioPlaybackState;
 		pause: ReturnType<typeof vi.fn>;
 		play: ReturnType<typeof vi.fn<() => Promise<void>>>;
@@ -154,10 +148,8 @@ beforeEach(() => {
 		const previewAudioEngine = {
 			destroy: vi.fn(),
 			getCurrentTime: vi.fn(() => currentTimeSeconds),
-			getPresentationTime: vi.fn(() => currentTimeSeconds),
 			getStatus: vi.fn(() => "ready"),
 			getPlaybackState: vi.fn(() => playbackState),
-			getMetrics: vi.fn(),
 			retryTrack: vi.fn(async () => {}),
 			setPlaybackEnd: vi.fn(),
 			subscribe: vi.fn((listener: () => void) => {
@@ -760,6 +752,9 @@ describe("NativePreviewPlayer", () => {
 				},
 			},
 		});
+		act(() => {
+			adapterMockState.previewAudioEngines[0]?.setPlaybackState("paused");
+		});
 
 		fireEvent.click(
 			await screen.findByRole("button", {
@@ -1027,13 +1022,11 @@ function createPlayerElement(
 
 function AudioMasterPlayerProbe({
 	asset = readyAssetWithTwoAudioTracks,
-	onPreviewPlayheadChange,
 	selection: playerSelection = selection,
 	showAudioPanel = false,
 	source = previewSource,
 }: {
 	asset?: ReadyMediaAsset;
-	onPreviewPlayheadChange?: (playheadUs: MediaTimeUs) => void;
 	selection?: Selection;
 	showAudioPanel?: boolean;
 	source?: Blob;
@@ -1051,7 +1044,6 @@ function AudioMasterPlayerProbe({
 							updateAudioMixTrack(currentAudioMix, trackId, { include }),
 						);
 					}}
-					onPreviewPlayheadChange={onPreviewPlayheadChange}
 					onSelectionEndRequested={() => {}}
 					onSelectionRangeMoveRequested={() => {}}
 					onSelectionResetRequested={() => {}}

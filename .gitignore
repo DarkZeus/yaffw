@@ -123,6 +123,7 @@ dist
 uploads/
 *.mp4
 !public/export-correctness-fixtures/*.mp4
+!src/editor-next/preview/tests/fixtures/*.mp4
 *.avi
 *.mov
 *.mkv

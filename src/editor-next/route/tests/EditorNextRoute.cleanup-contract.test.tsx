@@ -29,7 +29,6 @@ const adapterMockState = vi.hoisted(() => ({
 		destroy: ReturnType<typeof vi.fn>;
 		getCurrentTime: ReturnType<typeof vi.fn>;
 		getPlaybackState: ReturnType<typeof vi.fn>;
-		getPresentationTime: ReturnType<typeof vi.fn>;
 		getStatus: ReturnType<typeof vi.fn>;
 		pause: ReturnType<typeof vi.fn>;
 		play: ReturnType<typeof vi.fn>;
@@ -40,11 +39,6 @@ const adapterMockState = vi.hoisted(() => ({
 		setTrackChannelMode: ReturnType<typeof vi.fn>;
 		setTrackGain: ReturnType<typeof vi.fn>;
 		subscribe: ReturnType<typeof vi.fn>;
-	}>,
-	wavesurferCreate: vi.fn(),
-	wavesurfers: [] as Array<{
-		destroy: ReturnType<typeof vi.fn>;
-		on: ReturnType<typeof vi.fn>;
 	}>,
 }));
 
@@ -91,26 +85,6 @@ vi.mock("../../audio/engine/preview-audio-engine", async (importOriginal) => {
 	};
 });
 
-vi.mock("wavesurfer.js", () => ({
-	default: {
-		create: adapterMockState.wavesurferCreate,
-	},
-}));
-
-vi.mock("wavesurfer.js/plugins/regions", () => ({
-	default: {
-		create: () => ({
-			addRegion: vi.fn(() => ({
-				element: document.createElement("div"),
-				end: 12,
-				setOptions: vi.fn(),
-				start: 0,
-			})),
-			on: vi.fn(() => vi.fn()),
-		}),
-	},
-}));
-
 const originalCreateObjectURL = URL.createObjectURL;
 const originalRevokeObjectURL = URL.revokeObjectURL;
 
@@ -136,14 +110,11 @@ beforeEach(() => {
 	});
 	vi.stubGlobal("AudioContext", vi.fn());
 	adapterMockState.previewAudioEngines.length = 0;
-	adapterMockState.wavesurfers.length = 0;
 	adapterMockState.previewAudioEngineCreate.mockImplementation(async () => {
 		const previewAudioEngine = {
 			destroy: vi.fn(),
 			getCurrentTime: vi.fn(() => 0),
-			getMetrics: vi.fn(),
 			getPlaybackState: vi.fn(() => "paused" as const),
-			getPresentationTime: vi.fn(() => 0),
 			getStatus: vi.fn(() => "ready" as const),
 			pause: vi.fn(),
 			play: vi.fn(),
@@ -160,15 +131,6 @@ beforeEach(() => {
 		adapterMockState.previewAudioEngines.push(previewAudioEngine);
 
 		return previewAudioEngine;
-	});
-	adapterMockState.wavesurferCreate.mockImplementation(() => {
-		const wavesurfer = {
-			destroy: vi.fn(),
-			on: vi.fn(() => vi.fn()),
-		};
-		adapterMockState.wavesurfers.push(wavesurfer);
-
-		return wavesurfer;
 	});
 	preparePreviewAudioResourcesMock.mockImplementation(async (request) =>
 		createPreparedPreviewAudioResources(request.asset.id),
@@ -214,7 +176,6 @@ describe("EditorNextRoute cleanup contract", () => {
 				createExportJobId={() => "export-close-contract"}
 				createGeneratedMediaId={() => "generated-close-contract"}
 				defaultExportRunner={{
-					cancelSupported: true,
 					run: vi.fn(() => Promise.resolve({ blob: generatedBlob })),
 				}}
 				deliverGeneratedMedia={deliverGeneratedMedia}
@@ -245,7 +206,6 @@ describe("EditorNextRoute cleanup contract", () => {
 			expect(
 				adapterMockState.previewAudioEngines[0]?.setOutputGain,
 			).toHaveBeenCalled();
-			expect(adapterMockState.wavesurfers).toHaveLength(1);
 		});
 
 		openExportTab();
@@ -290,7 +250,6 @@ describe("EditorNextRoute cleanup contract", () => {
 		expect(
 			adapterMockState.previewAudioEngines[0]?.destroy,
 		).not.toHaveBeenCalled();
-		expect(adapterMockState.wavesurfers[0]?.destroy).not.toHaveBeenCalled();
 
 		fireEvent.click(closeFile);
 
@@ -304,7 +263,6 @@ describe("EditorNextRoute cleanup contract", () => {
 		expect(
 			adapterMockState.previewAudioEngines[0]?.destroy,
 		).toHaveBeenCalledTimes(1);
-		expect(adapterMockState.wavesurfers[0]?.destroy).toHaveBeenCalledTimes(1);
 		expect(
 			screen.queryByLabelText("Preview for close-contract.mp4"),
 		).toBeNull();
@@ -419,7 +377,6 @@ describe("EditorNextRoute cleanup contract", () => {
 
 		await waitFor(() => {
 			expect(adapterMockState.previewAudioEngines).toHaveLength(1);
-			expect(adapterMockState.wavesurfers).toHaveLength(1);
 		});
 
 		audioRuns[0]?.deferred.resolve(
@@ -445,8 +402,6 @@ describe("EditorNextRoute cleanup contract", () => {
 		expect(
 			adapterMockState.previewAudioEngines[0]?.destroy,
 		).not.toHaveBeenCalled();
-		expect(adapterMockState.wavesurfers[0]?.destroy).not.toHaveBeenCalled();
-		expect(adapterMockState.wavesurfers).toHaveLength(1);
 
 		view.unmount();
 
@@ -456,7 +411,6 @@ describe("EditorNextRoute cleanup contract", () => {
 		expect(
 			adapterMockState.previewAudioEngines[0]?.destroy,
 		).toHaveBeenCalledTimes(1);
-		expect(adapterMockState.wavesurfers[0]?.destroy).toHaveBeenCalledTimes(1);
 	});
 
 	it("removes Generated media delivery after an editing decision invalidates the export result", async () => {
@@ -470,7 +424,6 @@ describe("EditorNextRoute cleanup contract", () => {
 				createExportJobId={() => "export-generated-invalidation"}
 				createGeneratedMediaId={() => "generated-invalidation"}
 				defaultExportRunner={{
-					cancelSupported: true,
 					run: vi.fn(() => Promise.resolve({ blob: generatedBlob })),
 				}}
 				deliverGeneratedMedia={deliverGeneratedMedia}

@@ -1,8 +1,13 @@
 import { useLayoutEffect, useState } from "react";
 import type { ReadyMediaAsset } from "@/editor-core/model";
+import {
+	cancelBrowserFrame,
+	requestBrowserFrame,
+} from "@/lib/browser-animation-frame";
 import { errorMessage } from "@/lib/error-message";
 import type { ActiveMediaAssetCleanupScope } from "../../media-work/scopes/active-media-asset-cleanup-scope";
 import type {
+	VideoStripThumbnailBatchProgress,
 	VideoStripThumbnailFrame,
 	VideoStripThumbnailLoader,
 	VideoStripThumbnailProgress,
@@ -73,9 +78,43 @@ export function useVideoStripThumbnails(
 		const controller = new AbortController();
 		let status: "loading" | "settled" | "retired" = "loading";
 		const images = new Map<number, ReturnType<typeof createThumbnailImage>>();
+		let flushFrameId: number | null = null;
+		let pendingMetadata: {
+			thumbnailCount: number;
+			thumbnailHeightPx: number;
+			thumbnailWidthPx: number;
+		} | null = null;
+		let hasPublishedLoadingProgress = false;
+
+		function cancelPendingFlush() {
+			if (flushFrameId !== null) {
+				cancelBrowserFrame(flushFrameId);
+				flushFrameId = null;
+			}
+			pendingMetadata = null;
+		}
 
 		function publish(state: VideoStripThumbnailState) {
 			setPublished({ request, state });
+		}
+
+		function publishLoadingProgress(metadata: {
+			thumbnailCount: number;
+			thumbnailHeightPx: number;
+			thumbnailWidthPx: number;
+		}) {
+			hasPublishedLoadingProgress = true;
+			publish({
+				status: "loading",
+				frames: Array.from(images.values(), (image) => image.frame).sort(
+					(left, right) => left.index - right.index,
+				),
+				frameStepUs: window?.frameStepUs,
+				thumbnailCount: metadata.thumbnailCount,
+				thumbnailHeightPx: metadata.thumbnailHeightPx,
+				thumbnailWidthPx: metadata.thumbnailWidthPx,
+				timestampsUs: window?.timestampsUs,
+			});
 		}
 
 		function releaseImage(index: number) {
@@ -106,31 +145,56 @@ export function useVideoStripThumbnails(
 		function retire() {
 			if (status === "retired") return;
 			status = "retired";
+			cancelPendingFlush();
 			controller.abort();
 			releaseImages();
 		}
 
 		function unavailable(reason: string) {
 			status = "settled";
+			cancelPendingFlush();
 			releaseImages();
 			publish({ status: "unavailable", reason });
+		}
+
+		function onFrames(progress: VideoStripThumbnailBatchProgress) {
+			if (status !== "loading" || progress.frames.length === 0) return;
+			try {
+				for (const frame of progress.frames) {
+					viewFrame(frame);
+				}
+				cancelPendingFlush();
+				publishLoadingProgress(progress);
+			} catch (error) {
+				unavailable(errorMessage(error));
+				controller.abort();
+			}
 		}
 
 		function onFrame(progress: VideoStripThumbnailProgress) {
 			if (status !== "loading") return;
 			try {
 				viewFrame(progress.frame);
-				publish({
-					status: "loading",
-					frames: Array.from(images.values(), (image) => image.frame).sort(
-						(left, right) => left.index - right.index,
-					),
-					frameStepUs: window?.frameStepUs,
+				if (!hasPublishedLoadingProgress) {
+					cancelPendingFlush();
+					publishLoadingProgress(progress);
+					return;
+				}
+				pendingMetadata = {
 					thumbnailCount: progress.thumbnailCount,
 					thumbnailHeightPx: progress.thumbnailHeightPx,
 					thumbnailWidthPx: progress.thumbnailWidthPx,
-					timestampsUs: window?.timestampsUs,
-				});
+				};
+				if (flushFrameId === null) {
+					flushFrameId = requestBrowserFrame(() => {
+						flushFrameId = null;
+						const metadata = pendingMetadata;
+						pendingMetadata = null;
+						if (status === "loading" && metadata) {
+							publishLoadingProgress(metadata);
+						}
+					});
+				}
 			} catch (error) {
 				unavailable(errorMessage(error));
 				controller.abort();
@@ -151,12 +215,14 @@ export function useVideoStripThumbnails(
 					assetDurationUs: request.asset.durationUs,
 					devicePixelRatio: globalThis.devicePixelRatio || 1,
 					onFrame,
+					onFrames,
 					signal: controller.signal,
 					source: request.source,
 					thumbnailHeightPx: VIDEO_STRIP_THUMBNAIL_HEIGHT_PX,
 					timestampsUs: window.timestampsUs,
 				});
 				if (status !== "loading") return;
+				cancelPendingFlush();
 				if (result.status === "unavailable") {
 					unavailable(result.reason);
 					return;

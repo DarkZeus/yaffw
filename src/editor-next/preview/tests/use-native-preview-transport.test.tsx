@@ -8,7 +8,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
-import { useRef } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Selection } from "@/editor-core/model";
 import type {
@@ -649,6 +649,11 @@ function NativePreviewTransportProbe({
 		source,
 		videoRef,
 	});
+	const playheadUs = useSyncExternalStore(
+		transport.subscribePlayheadUs,
+		transport.getCommittedPlayheadUs,
+		transport.getCommittedPlayheadUs,
+	);
 	onTransport?.(transport);
 
 	return (
@@ -675,7 +680,7 @@ function NativePreviewTransportProbe({
 					`mode:${transport.previewClockMode}`,
 					`rate:${transport.playbackRate}`,
 					`volume:${transport.volume}`,
-					`playhead:${transport.playheadUs}`,
+					`playhead:${playheadUs}`,
 					`loop:${transport.selectionLoopEnabled}`,
 				].join("|")}
 			</output>
@@ -749,7 +754,6 @@ function createPreviewAudioEngineSpy({
 			};
 		},
 		getCurrentTime: vi.fn(() => currentTime),
-		getPresentationTime: vi.fn(() => currentTime),
 		pause: vi.fn(() => setPlaybackState("paused")),
 		play: vi.fn(async () => setPlaybackState("playing")),
 		readMeterSnapshot: vi.fn(() => emptyMeterSnapshot),

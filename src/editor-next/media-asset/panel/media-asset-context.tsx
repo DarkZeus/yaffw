@@ -1,5 +1,11 @@
 import { AudioLines, ChevronRight, Film } from "lucide-react";
-import { type ReactElement, type ReactNode, cloneElement } from "react";
+import {
+	type ReactElement,
+	type ReactNode,
+	cloneElement,
+	memo,
+	useState,
+} from "react";
 import type {
 	AudioMediaTrack,
 	FrameTiming,
@@ -30,7 +36,7 @@ export type MediaAssetContextPanelProps = {
 	selection: Selection;
 };
 
-export function MediaAssetContextPanel({
+export const MediaAssetContextPanel = memo(function MediaAssetContextPanel({
 	asset,
 	selection,
 }: MediaAssetContextPanelProps) {
@@ -111,41 +117,19 @@ export function MediaAssetContextPanel({
 				</div>
 
 				<MediaAnalysisSection
-					groups={[
-						{
-							facts: sourceAnalysisFactsForAsset(asset, sourceFileSize),
-							title: "Source context",
-						},
-						{
-							facts: videoAnalysisFactsForAsset(
-								primaryVideoTrack,
-								asset,
-								frameTiming,
-							),
-							title: "Video facts",
-						},
-						{
-							facts: frameTimingAnalysisFacts(asset.frameTiming),
-							title: "Frame timing analysis",
-						},
-						{
-							facts: audioAnalysisFactsForAsset(primaryAudioTrack, asset),
-							title: "Audio facts",
-						},
-						{
-							facts: selectionAnalysisFacts(
-								selection,
-								selectionDurationUs,
-								selectionCoverage,
-							),
-							title: "Selection facts",
-						},
-					]}
+					asset={asset}
+					frameTiming={frameTiming}
+					primaryAudioTrack={primaryAudioTrack}
+					primaryVideoTrack={primaryVideoTrack}
+					selection={selection}
+					selectionCoverage={selectionCoverage}
+					selectionDurationUs={selectionDurationUs}
+					sourceFileSize={sourceFileSize}
 				/>
 			</div>
 		</section>
 	);
-}
+});
 
 function sourceAnalysisFactsForAsset(
 	asset: ReadyMediaAsset,
@@ -292,15 +276,65 @@ function CompactTimeBox({ label, value }: { label: string; value: string }) {
 	);
 }
 
-function MediaAnalysisSection({ groups }: { groups: AnalysisFactGroup[] }) {
-	const visibleGroups = groups.filter((group) => group.facts.length > 0);
-
-	if (visibleGroups.length === 0) {
-		return null;
-	}
+function MediaAnalysisSection({
+	asset,
+	frameTiming,
+	primaryAudioTrack,
+	primaryVideoTrack,
+	selection,
+	selectionCoverage,
+	selectionDurationUs,
+	sourceFileSize,
+}: {
+	asset: ReadyMediaAsset;
+	frameTiming: string;
+	primaryAudioTrack: AudioMediaTrack | undefined;
+	primaryVideoTrack: VideoMediaTrack | undefined;
+	selection: Selection;
+	selectionCoverage: string;
+	selectionDurationUs: number;
+	sourceFileSize: string;
+}) {
+	const [open, setOpen] = useState(false);
+	const visibleGroups: AnalysisFactGroup[] = open
+		? [
+				{
+					facts: sourceAnalysisFactsForAsset(asset, sourceFileSize),
+					title: "Source context",
+				},
+				{
+					facts: videoAnalysisFactsForAsset(
+						primaryVideoTrack,
+						asset,
+						frameTiming,
+					),
+					title: "Video facts",
+				},
+				{
+					facts: frameTimingAnalysisFacts(asset.frameTiming),
+					title: "Frame timing analysis",
+				},
+				{
+					facts: audioAnalysisFactsForAsset(primaryAudioTrack, asset),
+					title: "Audio facts",
+				},
+				{
+					facts: selectionAnalysisFacts(
+						selection,
+						selectionDurationUs,
+						selectionCoverage,
+					),
+					title: "Selection facts",
+				},
+			].filter((group) => group.facts.length > 0)
+		: [];
 
 	return (
-		<details aria-label="Media analysis" className="group /65 mt-3 pb-1">
+		<details
+			aria-label="Media analysis"
+			className="group mt-3 pb-1"
+			onToggle={(event) => setOpen(event.currentTarget.open)}
+		>
 			<summary className="flex min-h-8 cursor-pointer list-none items-center justify-between gap-2 rounded-t px-2 py-1.5 text-xs font-semibold text-muted-foreground transition-colors marker:hidden hover:bg-workbench-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-workbench-selected focus-visible:outline-none [&::-webkit-details-marker]:hidden">
 				<span>Analysis</span>
 				<ChevronRight
@@ -308,33 +342,35 @@ function MediaAnalysisSection({ groups }: { groups: AnalysisFactGroup[] }) {
 					className="size-3 shrink-0 text-workbench-progress transition-transform group-open:rotate-90"
 				/>
 			</summary>
-			<div className="space-y-2 px-2 pb-2">
-				{visibleGroups.map((group) => (
-					<section aria-label={group.title} key={group.title}>
-						<h3 className="mb-3 text-xs font-medium text-muted-foreground">
-							{group.title}
-						</h3>
-						<dl className="grid gap-1 text-xs leading-4">
-							{group.facts.map((fact) => (
-								<div
-									className="grid min-w-0 grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-2"
-									key={`${group.title}-${fact.label}`}
-								>
-									<dt className="min-w-0 truncate text-muted-foreground">
-										{fact.label}
-									</dt>
-									<dd
-										className="min-w-0 text-right [overflow-wrap:anywhere] break-words text-foreground tabular-nums"
-										title={fact.value}
+			{open ? (
+				<div className="space-y-2 px-2 pb-2">
+					{visibleGroups.map((group) => (
+						<section aria-label={group.title} key={group.title}>
+							<h3 className="mb-3 text-xs font-medium text-muted-foreground">
+								{group.title}
+							</h3>
+							<dl className="grid gap-1 text-xs leading-4">
+								{group.facts.map((fact) => (
+									<div
+										className="grid min-w-0 grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-2"
+										key={`${group.title}-${fact.label}`}
 									>
-										{fact.value}
-									</dd>
-								</div>
-							))}
-						</dl>
-					</section>
-				))}
-			</div>
+										<dt className="min-w-0 truncate text-muted-foreground">
+											{fact.label}
+										</dt>
+										<dd
+											className="min-w-0 text-right [overflow-wrap:anywhere] break-words text-foreground tabular-nums"
+											title={fact.value}
+										>
+											{fact.value}
+										</dd>
+									</div>
+								))}
+							</dl>
+						</section>
+					))}
+				</div>
+			) : null}
 		</details>
 	);
 }

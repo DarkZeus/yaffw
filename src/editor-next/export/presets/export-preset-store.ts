@@ -5,7 +5,7 @@ import {
 } from "@/editor-core/output-settings";
 
 export const EXPORT_PRESET_STORAGE_KEY = "yaffw.export-presets";
-export const EXPORT_PRESET_STORAGE_VERSION = 1;
+const EXPORT_PRESET_STORAGE_VERSION = 1;
 export const LAST_USED_SETTINGS_PRESET_NAME = "Last used settings";
 
 export type ExportPreset = {

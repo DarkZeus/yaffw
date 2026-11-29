@@ -319,7 +319,6 @@ describe("editor-next session runtime gate", () => {
 		});
 
 		const exporting = editorSessionReducer(ready, {
-			cancelSupported: true,
 			jobId: "export-1",
 			review: reviewForSession(ready),
 			type: "export.started",
@@ -514,7 +513,6 @@ describe("editor-next session runtime gate", () => {
 				type: "export.failed",
 			}),
 			{
-				cancelSupported: true,
 				jobId: "export-2",
 				review: reviewForSession(createReadySession()),
 				type: "export.started",
@@ -562,40 +560,94 @@ describe("editor-next session runtime gate", () => {
 		).toBe(retrying);
 	});
 
-	it("does not start export from an invalid review and ignores unsupported cancellation", () => {
+	it("does not start export from an invalid review", () => {
 		const invalidReviewReady = createReadySession({
 			endUs: 1_500_000,
 			startUs: 100_000,
 		});
 
 		const ignoredStart = editorSessionReducer(invalidReviewReady, {
-			cancelSupported: true,
 			jobId: "export-invalid",
 			review: reviewForSession(invalidReviewReady),
 			type: "export.started",
 		});
 
 		expect(ignoredStart).toBe(invalidReviewReady);
+	});
 
-		const exporting = editorSessionReducer(createReadySession(), {
-			cancelSupported: false,
-			jobId: "export-uncancellable",
-			review: reviewForSession(createReadySession()),
-			type: "export.started",
+	it("short-circuits identical selection and audio track updates to preserve state identity", () => {
+		const assetWithAudio = {
+			...readyAsset,
+			tracks: {
+				...readyAsset.tracks,
+				audio: [
+					{
+						channels: 2,
+						codec: "aac",
+						id: "audio-1",
+						kind: "audio" as const,
+						sampleRate: 48_000,
+					},
+				],
+			},
+		} satisfies ReadyMediaAsset;
+		const ready = createReadySessionWithAsset(assetWithAudio, {
+			endUs: 800_000,
+			startUs: 200_000,
 		});
 
-		const ignoredCancellation = editorSessionReducer(exporting, {
-			jobId: "export-uncancellable",
-			type: "export.cancelled",
-		});
-
-		expect(ignoredCancellation).toBe(exporting);
 		expect(
-			editorSessionReducer(exporting, {
-				jobId: "export-uncancellable",
-				type: "export.cancellation-requested",
+			editorSessionReducer(ready, {
+				playheadUs: 200_000,
+				type: "selection.start.setFromPlayhead",
 			}),
-		).toBe(exporting);
+		).toBe(ready);
+		expect(
+			editorSessionReducer(ready, {
+				playheadUs: 800_000,
+				type: "selection.end.setFromPlayhead",
+			}),
+		).toBe(ready);
+		expect(
+			editorSessionReducer(ready, {
+				deltaUs: 0,
+				type: "selection.range.moved",
+			}),
+		).toBe(ready);
+		expect(
+			editorSessionReducer(ready, {
+				selection: { endUs: 800_000, startUs: 200_000 },
+				type: "selection.replaced",
+			}),
+		).toBe(ready);
+		const fullAssetReady = createReadySessionWithAsset(assetWithAudio);
+		expect(
+			editorSessionReducer(fullAssetReady, {
+				type: "selection.reset",
+			}),
+		).toBe(fullAssetReady);
+
+		expect(
+			editorSessionReducer(ready, {
+				include: true,
+				trackId: "audio-1",
+				type: "audio.track.include.set",
+			}),
+		).toBe(ready);
+		expect(
+			editorSessionReducer(ready, {
+				channelMode: "preserve",
+				trackId: "audio-1",
+				type: "audio.track.channelMode.set",
+			}),
+		).toBe(ready);
+		expect(
+			editorSessionReducer(ready, {
+				trackId: "audio-1",
+				type: "audio.track.volume.set",
+				volumePercent: 100,
+			}),
+		).toBe(ready);
 	});
 });
 
@@ -720,7 +772,6 @@ function createReadySessionWithAsset(
 
 function startExport(ready: ReturnType<typeof createReadySession>) {
 	const exporting = editorSessionReducer(ready, {
-		cancelSupported: true,
 		jobId: "export-1",
 		review: reviewForSession(ready),
 		type: "export.started",

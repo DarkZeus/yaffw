@@ -8,10 +8,19 @@ type CachedScrubFrame = {
 	canvas: ScrubCanvas;
 };
 
+export type ScrubFrameCanvasContext =
+	| CanvasRenderingContext2D
+	| OffscreenCanvasRenderingContext2D;
+
 export type ScrubFrameCache = {
 	clear: () => void;
 	get: (timestampUs: MediaTimeUs) => ScrubCanvas | null;
-	set: (timestampUs: MediaTimeUs, source: CanvasImageSource) => void;
+	setDrawn: (
+		timestampUs: MediaTimeUs,
+		width: number,
+		height: number,
+		draw: (context: ScrubFrameCanvasContext) => void,
+	) => boolean;
 };
 
 export function createScrubFrameCache({
@@ -43,28 +52,25 @@ export function createScrubFrameCache({
 			entries.set(timestampUs, entry);
 			return entry.canvas;
 		},
-		set(timestampUs, source) {
+		setDrawn(timestampUs, width, height, draw) {
 			if (maximumBytes === 0) {
-				return;
+				return false;
 			}
 
-			const width = sourceWidth(source);
-			const height = sourceHeight(source);
-			const byteSize = width * height * 4;
-			if (width <= 0 || height <= 0 || byteSize > maximumBytes) {
-				return;
+			const safeWidth = Math.max(0, Math.floor(width));
+			const safeHeight = Math.max(0, Math.floor(height));
+			const byteSize = safeWidth * safeHeight * 4;
+			if (safeWidth <= 0 || safeHeight <= 0 || byteSize > maximumBytes) {
+				return false;
 			}
 
-			const canvas = createScrubCanvas(width, height);
-			const context = canvas.getContext("2d") as
-				| CanvasRenderingContext2D
-				| OffscreenCanvasRenderingContext2D
-				| null;
+			const canvas = createScrubCanvas(safeWidth, safeHeight);
+			const context = canvas.getContext("2d") as ScrubFrameCanvasContext | null;
 			if (!context) {
 				releaseCanvas(canvas);
-				return;
+				return false;
 			}
-			context.drawImage(source, 0, 0, width, height);
+			draw(context);
 
 			const previous = entries.get(timestampUs);
 			if (previous) {
@@ -88,6 +94,8 @@ export function createScrubFrameCache({
 				retainedBytes -= oldest[1].byteSize;
 				releaseCanvas(oldest[1].canvas);
 			}
+
+			return true;
 		},
 	};
 }
@@ -95,16 +103,4 @@ export function createScrubFrameCache({
 function releaseCanvas(canvas: ScrubCanvas) {
 	canvas.width = 0;
 	canvas.height = 0;
-}
-
-function sourceWidth(source: CanvasImageSource) {
-	return "width" in source && typeof source.width === "number"
-		? Math.max(0, Math.floor(source.width))
-		: 0;
-}
-
-function sourceHeight(source: CanvasImageSource) {
-	return "height" in source && typeof source.height === "number"
-		? Math.max(0, Math.floor(source.height))
-		: 0;
 }

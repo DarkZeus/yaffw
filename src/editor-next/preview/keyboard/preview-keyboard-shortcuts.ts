@@ -75,7 +75,7 @@ export function usePreviewKeyboardShortcuts({
 	}, [handleKeyDown]);
 }
 
-export function dispatchPreviewKeyboardShortcut(
+function dispatchPreviewKeyboardShortcut(
 	event: KeyboardEvent,
 	handlers: PreviewShortcutHandlers,
 ): boolean {
@@ -117,7 +117,7 @@ export function dispatchPreviewKeyboardShortcut(
 	}
 }
 
-export function isPreviewShortcutSuppressed({
+function isPreviewShortcutSuppressed({
 	event,
 	shortcutsDisabled = false,
 }: PreviewShortcutSuppressionOptions): boolean {

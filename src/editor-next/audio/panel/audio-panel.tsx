@@ -24,10 +24,6 @@ import {
 	type PreviewLevelMeterChannel,
 	type PreviewLevelMeterState,
 } from "../meters/preview-level-meter";
-import {
-	formatPreviewMeterChannelLabel,
-	normalizePreviewMeterChannelCount,
-} from "../meters/preview-meter-channels";
 import type {
 	LivePreviewMeteringCombinedState,
 	LivePreviewMeteringTrackState,
@@ -177,8 +173,6 @@ function AudioTrackStrip({
 		controlled: previewMeteringControlled,
 		excluded: !audioIncluded && !soloActive,
 		state: previewMeteringState,
-		track,
-		trackIndex: index,
 	});
 
 	return (
@@ -480,31 +474,14 @@ function formatChannels(channels: number | undefined): string {
 	return channels === 1 ? "1 channel" : `${channels} channels`;
 }
 
-function createStaticTrackMeterChannels(
-	track: AudioMediaTrack,
-	trackIndex: number,
-): PreviewLevelMeterChannel[] {
-	const channelCount = normalizePreviewMeterChannelCount(track.channels);
-
-	return Array.from({ length: channelCount }, (_, channelIndex) => ({
-		clipHeld: false,
-		label: formatPreviewMeterChannelLabel(channelCount, channelIndex),
-		peakDb: Math.max(-90, -18 - trackIndex * 4 - channelIndex * 3),
-	}));
-}
-
 function createTrackMeterDisplay({
 	controlled,
 	excluded,
 	state,
-	track,
-	trackIndex,
 }: {
 	controlled: boolean;
 	excluded: boolean;
 	state?: LivePreviewMeteringTrackState;
-	track: AudioMediaTrack;
-	trackIndex: number;
 }): {
 	channels: PreviewLevelMeterChannel[];
 	excluded: boolean;
@@ -516,10 +493,11 @@ function createTrackMeterDisplay({
 } {
 	if (!controlled) {
 		return {
-			channels: createStaticTrackMeterChannels(track, trackIndex),
-			excluded: false,
-			state: "ready",
-			statusLabel: "Ready",
+			channels: [],
+			excluded,
+			message: "Meter unavailable",
+			state: "unavailable",
+			statusLabel: "Unavailable",
 		};
 	}
 
@@ -568,12 +546,10 @@ function createCombinedMeterDisplay({
 } {
 	if (!controlled) {
 		return {
-			channels: [
-				{ clipHeld: false, label: "Left", peakDb: -16 },
-				{ clipHeld: false, label: "Right", peakDb: -18 },
-			],
-			state: "ready",
-			statusLabel: "Ready",
+			channels: [],
+			message: "Output meter unavailable",
+			state: "unavailable",
+			statusLabel: "Unavailable",
 		};
 	}
 

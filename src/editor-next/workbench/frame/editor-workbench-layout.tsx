@@ -75,6 +75,44 @@ export function EditorWorkbenchLayout({
 	const workspaceRef = useWorkspaceRef<null>();
 	const workspaceElement = useRef<HTMLDivElement>(null);
 	const cancelWorkspacePointer = useWorkspacePointer(workspaceElement, !narrow);
+	useLayoutEffect(() => {
+		const element = workspaceElement.current;
+		if (!element) return;
+		if (narrow) {
+			element.removeAttribute("data-layout-drag-ready");
+			return;
+		}
+		let dragReady = false;
+		function setDragReady(next: boolean) {
+			if (next === dragReady) return;
+			dragReady = next;
+			if (next) {
+				element?.setAttribute("data-layout-drag-ready", "");
+			} else {
+				element?.removeAttribute("data-layout-drag-ready");
+			}
+		}
+		function syncModifier(event: KeyboardEvent | globalThis.PointerEvent) {
+			setDragReady(event.altKey);
+		}
+		function clearModifier() {
+			setDragReady(false);
+		}
+		// Pointer events reconcile modifier changes made outside this window.
+		window.addEventListener("keydown", syncModifier, true);
+		window.addEventListener("keyup", syncModifier, true);
+		window.addEventListener("pointermove", syncModifier, true);
+		window.addEventListener("blur", clearModifier);
+		document.addEventListener("visibilitychange", clearModifier);
+		return () => {
+			element.removeAttribute("data-layout-drag-ready");
+			window.removeEventListener("keydown", syncModifier, true);
+			window.removeEventListener("keyup", syncModifier, true);
+			window.removeEventListener("pointermove", syncModifier, true);
+			window.removeEventListener("blur", clearModifier);
+			document.removeEventListener("visibilitychange", clearModifier);
+		};
+	}, [narrow]);
 	const [initial] = useState(() => {
 		const desktop = readWorkbenchLayout(withInspector);
 		return {

@@ -42,7 +42,7 @@ const capabilityLabels: Record<RuntimeCapabilityName, string> = {
 	videoEncoder: "WebCodecs VideoEncoder",
 };
 
-export function readRuntimeCapabilities(
+function readRuntimeCapabilities(
 	source: RuntimeCapabilitySource = globalThis as RuntimeCapabilitySource,
 ): RuntimeCapabilitySnapshot {
 	return {

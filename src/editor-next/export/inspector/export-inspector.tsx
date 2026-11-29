@@ -261,20 +261,18 @@ function ExportJobSection({
 			return (
 				<>
 					<RunningExportStatus job={exportState.job} />
-					{exportState.job.cancellation !== "unavailable" ? (
-						<ExportActionShell>
-							<Button
-								className="h-10 w-full"
-								disabled={exportState.job.cancellation === "requested"}
-								onClick={onCancelExport}
-								type="button"
-								variant="outline"
-							>
-								<Square data-icon="inline-start" />
-								Cancel export
-							</Button>
-						</ExportActionShell>
-					) : null}
+					<ExportActionShell>
+						<Button
+							className="h-10 w-full"
+							disabled={exportState.job.cancellation === "requested"}
+							onClick={onCancelExport}
+							type="button"
+							variant="outline"
+						>
+							<Square data-icon="inline-start" />
+							Cancel export
+						</Button>
+					</ExportActionShell>
 				</>
 			);
 		case "failed":
@@ -328,11 +326,6 @@ function RunningExportStatus({ job }: { job: ExportJob }) {
 				aria-label="Export progress"
 				value={progressPercent(job.progress)}
 			/>
-			{job.cancellation === "unavailable" ? (
-				<p className="text-xs text-muted-foreground">
-					Cancellation unavailable
-				</p>
-			) : null}
 		</div>
 	);
 }

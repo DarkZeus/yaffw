@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -10,6 +11,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalMediaAssetInspection } from "@/editor-core/local-file-analysis";
 import { evaluateRuntimeSupport } from "@/editor-core/runtime-capabilities";
+import type {
+	DefaultExportRunner,
+	DefaultExportRunnerResult,
+} from "../../export/types/default-export-runner.types";
 import type { WorkbenchInspectorPanels } from "../../workbench/frame/workbench-layout-model";
 import { EditorNextRouteTestHarness } from "./editor-next-route-test-harness";
 
@@ -30,7 +35,6 @@ vi.mock("../../preview/player/native-preview-player", async () => {
 		NativePreviewPlayer: React.memo(function MockNativePreviewPlayer(props: {
 			asset: { label: string };
 			inspector?: WorkbenchInspectorPanels;
-			onPreviewPlayheadChange?: (playheadUs: number) => void;
 		}) {
 			previewRenderStats.nativePreviewRenderCount += 1;
 			const [playheadUs, setPlayheadUs] = React.useState(0);
@@ -54,7 +58,6 @@ vi.mock("../../preview/player/native-preview-player", async () => {
 					{
 						onClick: () => {
 							setPlayheadUs(1_000_000);
-							props.onPreviewPlayheadChange?.(1_000_000);
 						},
 						type: "button",
 					},
@@ -152,6 +155,75 @@ describe("EditorNextRoute preview render isolation", () => {
 		expect(previewRenderStats.audioPanelRenderCount).toBe(
 			audioPanelRenderCount,
 		);
+	});
+
+	it("does not re-render NativePreviewPlayer or AudioPanel on export progress ticks", async () => {
+		let resolveExport: (value: DefaultExportRunnerResult) => void = () => {};
+		const exportRun = vi.fn<DefaultExportRunner["run"]>(
+			() =>
+				new Promise<DefaultExportRunnerResult>((resolve) => {
+					resolveExport = resolve;
+				}),
+		);
+
+		render(
+			<EditorNextRouteTestHarness
+				createAssetId={() => "asset-export-progress-isolation"}
+				createDraftId={() => "draft-export-progress-isolation"}
+				createExportJobId={() => "export-progress-isolation"}
+				defaultExportRunner={{ run: exportRun }}
+				initialRuntime={supportedRuntime}
+				inspectLocalAsset={async () => supportedInspection}
+			/>,
+		);
+
+		fireEvent.change(screen.getByLabelText("Local media file"), {
+			target: {
+				files: [
+					new File(["video"], "export-progress.mp4", { type: "video/mp4" }),
+				],
+			},
+		});
+
+		await waitFor(() => {
+			expect(
+				screen.getByLabelText("Preview for export-progress.mp4"),
+			).toBeTruthy();
+		});
+
+		const exportTab = screen.getByRole("tab", { name: "Export" });
+		fireEvent.mouseDown(exportTab, { button: 0, ctrlKey: false });
+		fireEvent.click(exportTab);
+		fireEvent.click(screen.getByRole("button", { name: "Start export" }));
+
+		const request = exportRun.mock.calls[0]?.[0];
+		expect(request).toBeTruthy();
+
+		const nativePreviewRenderCount =
+			previewRenderStats.nativePreviewRenderCount;
+		const audioPanelRenderCount = previewRenderStats.audioPanelRenderCount;
+
+		act(() => {
+			request?.onProgress({ completedRatio: 0.25, phase: "encoding" });
+			request?.onProgress({ completedRatio: 0.5, phase: "encoding" });
+			request?.onProgress({ completedRatio: 0.75, phase: "encoding" });
+		});
+
+		expect(
+			screen
+				.getByRole("progressbar", { name: "Export progress" })
+				.getAttribute("aria-valuenow"),
+		).toBe("75");
+		expect(previewRenderStats.nativePreviewRenderCount).toBe(
+			nativePreviewRenderCount,
+		);
+		expect(previewRenderStats.audioPanelRenderCount).toBe(
+			audioPanelRenderCount,
+		);
+
+		await act(async () => {
+			resolveExport({ blob: new Blob(["done"], { type: "video/mp4" }) });
+		});
 	});
 });
 

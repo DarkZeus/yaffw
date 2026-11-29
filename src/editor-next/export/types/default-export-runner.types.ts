@@ -21,7 +21,6 @@ export type DefaultExportRunnerResult = {
 };
 
 export type DefaultExportRunner = {
-	cancelSupported: boolean;
 	run: (
 		request: DefaultExportRunnerRequest,
 	) => Promise<DefaultExportRunnerResult>;

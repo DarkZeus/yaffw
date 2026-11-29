@@ -141,12 +141,13 @@ describe("useLivePreviewMetering", () => {
 		expect(
 			Number(screen.getByLabelText("voice peak").textContent),
 		).toBeLessThan(-12.04);
-		expect(timeoutCallbacks.map(({ delayMs }) => delayMs)).toEqual([250]);
+		expect(timeoutCallbacks).toHaveLength(0);
 	});
 
-	it("refreshes preparing, unavailable, and ready presentations without sampling while paused", () => {
+	it("refreshes preparing, unavailable, and ready presentations on status notifications without polling while paused", () => {
 		let status: ReturnType<LivePreviewMeteringClock["getMeteringStatus"]> =
 			"preparing";
+		const listeners = new Set<() => void>();
 		const readMeterSnapshot = vi.fn(() =>
 			status === "failed" ? null : createReadySnapshot(1),
 		);
@@ -154,15 +155,20 @@ describe("useLivePreviewMetering", () => {
 			getIsPlaying: () => false,
 			getMeteringStatus: () => status,
 			readMeterSnapshot,
+			subscribeToPlaybackStateChange: (listener) => {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
 		});
 		render(<LivePreviewMeteringProbe clock={clock} />);
 		expect(screen.getByLabelText("voice state").textContent).toBe("preparing");
 		expect(screen.getByLabelText("combined state").textContent).toBe(
 			"preparing",
 		);
+		expect(timeoutCallbacks).toHaveLength(0);
 		act(() => {
 			status = "failed";
-			timeoutCallbacks.shift()?.callback();
+			for (const listener of listeners) listener();
 		});
 		expect(screen.getByLabelText("voice state").textContent).toBe(
 			"unavailable",
@@ -171,14 +177,42 @@ describe("useLivePreviewMetering", () => {
 			"unavailable",
 		);
 		expect(readMeterSnapshot).toHaveBeenCalledExactlyOnceWith(false);
+		expect(timeoutCallbacks).toHaveLength(0);
 		act(() => {
 			status = "ready";
-			timeoutCallbacks.shift()?.callback();
+			for (const listener of listeners) listener();
 		});
 		expect(readMeterSnapshot.mock.calls).toEqual([[false], [false]]);
 		expect(screen.getByLabelText("voice state").textContent).toBe("ready");
 		expect(screen.getByLabelText("combined state").textContent).toBe("ready");
 		expect(screen.getByLabelText("voice peak").textContent).toBe("-90");
+		expect(frameCallbacks).toHaveLength(0);
+		expect(timeoutCallbacks).toHaveLength(0);
+	});
+
+	it("does not subscribe, sample, or schedule frames while disabled", () => {
+		const subscribeToPlaybackStateChange = vi.fn(() => vi.fn());
+		const readMeterSnapshot = vi.fn(() => createReadySnapshot(0.5));
+		const clock = createMeteringClock({
+			getIsPlaying: () => true,
+			readMeterSnapshot,
+			subscribeToPlaybackStateChange,
+		});
+		const { rerender } = render(
+			<LivePreviewMeteringProbe clock={clock} enabled={false} />,
+		);
+		expect(subscribeToPlaybackStateChange).not.toHaveBeenCalled();
+		expect(readMeterSnapshot).not.toHaveBeenCalled();
+		expect(timeoutCallbacks).toHaveLength(0);
+		expect(frameCallbacks).toHaveLength(0);
+
+		rerender(<LivePreviewMeteringProbe clock={clock} enabled />);
+		expect(subscribeToPlaybackStateChange).toHaveBeenCalledOnce();
+		expect(readMeterSnapshot).toHaveBeenCalledWith(true);
+		expect(timeoutCallbacks).toHaveLength(1);
+
+		rerender(<LivePreviewMeteringProbe clock={clock} enabled={false} />);
+		expect(timeoutCallbacks).toHaveLength(0);
 		expect(frameCallbacks).toHaveLength(0);
 	});
 
@@ -284,13 +318,16 @@ describe("useLivePreviewMetering", () => {
 
 function LivePreviewMeteringProbe({
 	clock,
+	enabled = true,
 	now = () => 0,
 }: {
 	clock: LivePreviewMeteringClock;
+	enabled?: boolean;
 	now?: () => number;
 }) {
 	const liveMetering = useLivePreviewMetering({
 		clock,
+		enabled,
 		knownTrackIds: ["audio-voice"],
 		now,
 	});

@@ -37,73 +37,6 @@ async function setup(
 	return { engine, context, provider };
 }
 
-describe("Preview presentation timing candidate", () => {
-	it("resets output mapping through seek, rate, interruption recovery and disposal", async () => {
-		vi.useFakeTimers();
-		vi.advanceTimersByTime(1000);
-		const context = Object.assign(createLifecycleContext(), {
-			getOutputTimestamp: () => ({
-				contextTime: context.currentTime - 0.1,
-				performanceTime: performance.now(),
-			}),
-		});
-		const { engine } = await setup(undefined, {
-			createAudioContext: () => context,
-			outputTimingEnabled: true,
-		});
-		await engine.play();
-		context.currentTime = 0.5;
-		expect(engine.getPresentationTime()).toBeCloseTo(0.4);
-		await engine.setTime(5);
-		expect(engine.getPresentationTime()).toBe(5);
-		vi.advanceTimersByTime(200);
-		context.currentTime = 0.7;
-		expect(engine.getPresentationTime()).toBeCloseTo(5.1);
-		await engine.setPlaybackRate(2);
-		context.currentTime = 0.9;
-		expect(engine.getPresentationTime()).toBeCloseTo(5.4);
-		context.resume.mockRejectedValue(new Error("Gesture required"));
-		context.changeState("interrupted");
-		await flushMicrotasks();
-		expect(engine.getPresentationTime()).toBeCloseTo(5.6);
-		context.currentTime = 10;
-		expect(engine.getPresentationTime()).toBeCloseTo(5.6);
-		context.changeState("running");
-		await flushMicrotasks();
-		context.currentTime = 10.2;
-		expect(engine.getPresentationTime()).toBeCloseTo(5.8);
-		engine.destroy();
-		expect(engine.getPresentationTime()).toBe(engine.getCurrentTime());
-	});
-	it("defaults to rendering time and tolerates an unsupported or throwing browser timestamp", async () => {
-		const context = {
-			...createAudioContextSpy(),
-			getOutputTimestamp: vi.fn(() => {
-				throw new Error("unavailable");
-			}),
-		};
-		const baseline = await setup(undefined, {
-			createAudioContext: () => context,
-		});
-		await baseline.engine.play();
-		context.currentTime = 0.5;
-		expect(baseline.engine.getPresentationTime()).toBe(0.5);
-		expect(context.getOutputTimestamp).not.toHaveBeenCalled();
-		const candidate = await setup(undefined, {
-			createAudioContext: () => context,
-			outputTimingEnabled: true,
-		});
-		await candidate.engine.play();
-		context.currentTime = 1;
-		expect(candidate.engine.getPresentationTime()).toBe(0.5);
-		expect(context.getOutputTimestamp).toHaveBeenCalledOnce();
-		const unsupported = await setup(undefined, { outputTimingEnabled: true });
-		await unsupported.engine.play();
-		unsupported.context.currentTime = 0.5;
-		expect(unsupported.engine.getPresentationTime()).toBe(0.5);
-	});
-});
-
 describe("Preview audio with a pending video fragment", () => {
 	it("keeps the audio clock at the seek target until the fragment is ready", async () => {
 		const { context, engine } = await setup();
@@ -124,7 +57,8 @@ describe("Preview audio with a pending video fragment", () => {
 	});
 
 	it("ignores a finished fragment after Pause cancels playback", async () => {
-		const { engine } = await setup();
+		vi.useFakeTimers();
+		const { context, engine } = await setup();
 		const fragment = deferred<void>();
 		const playing = engine.play(fragment.promise);
 		await flushMicrotasks();
@@ -134,7 +68,8 @@ describe("Preview audio with a pending video fragment", () => {
 		await playing;
 
 		expect(engine.getPlaybackState()).toBe("paused");
-		expect(engine.getMetrics().activeTimers).toBe(0);
+		expect(context.createdSources).toHaveLength(0);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 
@@ -155,7 +90,9 @@ describe("Preview audio context interruptions", () => {
 			expect(context.resume).toHaveBeenCalledOnce();
 			expect(engine.getPlaybackState()).toBe("resuming");
 			expect(engine.getCurrentTime()).toBe(0.4);
-			expect(engine.getMetrics().activeTimers).toBe(0);
+			expect(
+				context.createdSources.every((source) => source.buffer === null),
+			).toBe(true);
 
 			const generations = provider.openGeneration.mock.calls.length;
 			await engine.setTime(6);
@@ -188,6 +125,7 @@ describe("Preview audio context interruptions", () => {
 	);
 
 	it("keeps duplicate Play idempotent while running", async () => {
+		vi.useFakeTimers();
 		const context = createLifecycleContext();
 		const { engine } = await setup(undefined, {
 			createAudioContext: () => context,
@@ -197,7 +135,7 @@ describe("Preview audio context interruptions", () => {
 		await Promise.all([engine.play(), engine.play()]);
 		expect(engine.getPlaybackState()).toBe("playing");
 		expect(context.createdSources).toHaveLength(created);
-		expect(engine.getMetrics().activeTimers).toBe(1);
+		expect(vi.getTimerCount()).toBe(1);
 	});
 
 	it("allows a gesture retry to supersede a resume that never settles, applying the latest seek and rate", async () => {
@@ -230,6 +168,7 @@ describe("Preview audio context interruptions", () => {
 	});
 
 	it("publishes a closed context terminal state and never attempts to resume it", async () => {
+		vi.useFakeTimers();
 		const context = createLifecycleContext();
 		const { engine, provider } = await setup(undefined, {
 			createAudioContext: () => context,
@@ -247,7 +186,7 @@ describe("Preview audio context interruptions", () => {
 		expect(engine.getStatus()).toBe("ready");
 		expect(context.resume).not.toHaveBeenCalled();
 		expect(observed).toContain("closed");
-		expect(engine.getMetrics().activeTimers).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
 		expect(provider.openGeneration).toHaveBeenCalledTimes(generationCount);
 	});
 
@@ -440,14 +379,14 @@ describe("bounded production Preview audio engine", () => {
 		const count = provider.pulls.length;
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(provider.pulls).toHaveLength(count);
-		expect(engine.getMetrics().activeTimers).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
 		expect(engine.getCurrentTime()).toBe(0.4);
+		const sourcesBeforeResume = context.createdSources.length;
 		await engine.setTime(0.4);
 		await engine.play();
 		expect(provider.openGeneration).toHaveBeenCalledTimes(1);
-		expect(engine.getMetrics().engine.retainedPcmBytes).toBeLessThanOrEqual(
-			1_536_000,
-		);
+		// Only the remaining 1.6s of the 2s window (8 chunks per track * 2 tracks) is rescheduled.
+		expect(context.createdSources.length - sourcesBeforeResume).toBe(16);
 	});
 	it("rejects stale seek publication and never resumes a seek cancelled by pause", async () => {
 		const late = deferred<MediaWindowTrackState[]>();
@@ -469,14 +408,15 @@ describe("bounded production Preview audio engine", () => {
 		const latest = engine.setTime(8);
 		engine.pause();
 		await latest;
+		const sourcesBeforeLate = context.createdSources.length;
 		late.resolve(states(4, 6, ["audio-1", "audio-2"]));
 		await old;
 		expect(engine.getCurrentTime()).toBe(8);
-		expect(engine.getMetrics().activeTimers).toBe(0);
+		expect(engine.getPlaybackState()).toBe("paused");
+		expect(context.createdSources).toHaveLength(sourcesBeforeLate);
 		expect(
 			context.createdSources.every((source) => source.buffer === null),
 		).toBe(true);
-		expect(engine.getMetrics().stalePullResults).toBe(1);
 	});
 	it("lets a pending Play use the current seek without waiting for an obsolete decode", async () => {
 		const late = deferred<MediaWindowTrackState[]>();
@@ -485,7 +425,7 @@ describe("bounded production Preview audio engine", () => {
 				? late.promise
 				: states(options.startSeconds, end, ["audio-1", "audio-2"]),
 		);
-		const { engine } = await setup(provider);
+		const { engine, context } = await setup(provider);
 		const obsolete = engine.setTime(4);
 		await vi.waitFor(() =>
 			expect(provider.pulls.some((pull) => pull.start === 4)).toBe(true),
@@ -497,12 +437,15 @@ describe("bounded production Preview audio engine", () => {
 		await vi.waitFor(() => expect(playing).toHaveBeenCalledOnce());
 		expect(engine.getPlaybackState()).toBe("playing");
 		expect(engine.getCurrentTime()).toBe(8);
+		const sourcesBeforeLate = context.createdSources.length;
 		late.resolve(states(4, 6, ["audio-1", "audio-2"]));
 		await obsolete;
 		await pendingPlay;
-		expect(engine.getMetrics().stalePullResults).toBe(1);
+		expect(context.createdSources).toHaveLength(sourcesBeforeLate);
+		expect(engine.getCurrentTime()).toBe(8);
 	});
 	it("cancels a pending AudioContext resume when paused", async () => {
+		vi.useFakeTimers();
 		const { engine, context } = await setup();
 		const pending = deferred<void>();
 		context.resume.mockImplementation(() => pending.promise);
@@ -512,7 +455,7 @@ describe("bounded production Preview audio engine", () => {
 		pending.resolve();
 		await playing;
 		expect(context.createdSources).toHaveLength(0);
-		expect(engine.getMetrics().activeTimers).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 	it("reports partial monitored failures and retries only the failed track without stopping healthy nodes", async () => {
 		const provider = createProvider((options, end) =>
@@ -577,7 +520,6 @@ describe("bounded production Preview audio engine", () => {
 			await vi.advanceTimersByTimeAsync(50);
 			expect(engine.getStatus()).toBe("ready");
 		}
-		expect(engine.getMetrics().trackRetries).toBe(1);
 		expect(provider.openGeneration).toHaveBeenCalledTimes(2);
 		expect(
 			provider.pulls.filter((pull) => pull.trackIds.length === 1).length,
@@ -622,7 +564,7 @@ describe("bounded production Preview audio engine", () => {
 		retry.resolve(states(0, 2, ["audio-2"]));
 		await recovering;
 		expect(engine.getStatus()).toBe("ready");
-		expect(engine.getMetrics().trackRetries).toBe(1);
+		expect(provider.openGeneration).toHaveBeenCalledTimes(2);
 	});
 	it("keeps total failures retryable and rejects playback until a track recovers", async () => {
 		const provider = createProvider((options, end) =>
@@ -723,6 +665,30 @@ describe("bounded production Preview audio engine", () => {
 		for (const source of context.createdSources.slice(-20, -10)) {
 			expect(source.connect).toHaveBeenCalledWith(context.createdGains[2]);
 		}
+	});
+	it("creates meter taps lazily on first readMeterSnapshot with disconnected analyser outputs", async () => {
+		const { engine, context } = await setup();
+		await engine.play();
+		expect(context.createdAnalysers).toHaveLength(0);
+		expect(context.createdSplitters).toHaveLength(0);
+
+		const snapshot = engine.readMeterSnapshot();
+		expect(snapshot.combinedState.status).toBe("ready");
+		expect(snapshot.trackStates["audio-1"]?.status).toBe("ready");
+		expect(snapshot.trackStates["audio-2"]?.status).toBe("ready");
+		// 2 tracks * 2ch + 1 combined * 2ch = 6 analysers, 3 splitters
+		expect(context.createdAnalysers).toHaveLength(6);
+		expect(context.createdSplitters).toHaveLength(3);
+		expect(
+			context.createdAnalysers.every(
+				(analyser) => analyser.connect.mock.calls.length === 0,
+			),
+		).toBe(true);
+		// Tap placement: tracks connect from track gain nodes (indices 2, 3), combined from mix (index 1), never from outputGain (index 0).
+		expect(context.createdGains[0]?.connect).toHaveBeenCalledTimes(1);
+		expect(context.createdGains[1]?.connect).toHaveBeenCalledTimes(2);
+		expect(context.createdGains[2]?.connect).toHaveBeenCalledTimes(2);
+		expect(context.createdGains[3]?.connect).toHaveBeenCalledTimes(2);
 	});
 });
 

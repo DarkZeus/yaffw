@@ -105,7 +105,7 @@ export function getPreviewDisplayAspectRatio(
 	return width / height;
 }
 
-export function createPreviewApertureStyle({
+function createPreviewApertureStyle({
 	aspectRatio,
 	surfaceSize,
 }: PreviewApertureStyleOptions): PreviewApertureLayout["previewApertureStyle"] {
@@ -133,7 +133,7 @@ export function createPreviewApertureStyle({
 	};
 }
 
-export function measurePreviewApertureSurface(
+function measurePreviewApertureSurface(
 	previewSurface: HTMLElement,
 ): PreviewApertureSurfaceSize {
 	const rect = previewSurface.getBoundingClientRect();

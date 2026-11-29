@@ -8,8 +8,6 @@ export const previewPeakMeterVisualRange = {
 	floorDb: -90,
 } satisfies PreviewLevelMeterVisualRange;
 
-export const previewPeakMeterClipDb = 0;
-
 export const previewPeakMeterZones = [
 	{
 		className: "bg-emerald-500/80",

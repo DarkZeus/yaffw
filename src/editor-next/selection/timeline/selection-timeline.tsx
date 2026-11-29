@@ -12,7 +12,6 @@ import {
 	type RefObject,
 	memo,
 	useCallback,
-	useEffect,
 	useLayoutEffect,
 	useMemo,
 	useRef,
@@ -26,7 +25,6 @@ import type {
 	ReadyMediaAsset,
 	Selection,
 } from "@/editor-core/model";
-import { minimumSelectionDurationUs } from "@/editor-core/selection";
 import {
 	cancelBrowserFrame,
 	requestBrowserFrame,
@@ -89,9 +87,10 @@ export type SelectionTimelineProps = {
 	onSelectionRangeMoveRequested: (deltaUs: MediaTimeUs) => void;
 	onSelectionResetRequested: () => void;
 	onSelectionStartCommitRequested: (playheadUs: MediaTimeUs) => void;
-	playheadUs: MediaTimeUs;
+	playheadUs?: MediaTimeUs;
 	playheadUpdatesAreLive?: boolean;
 	readLivePlayheadUs?: () => MediaTimeUs;
+	subscribePlayheadUs?: (listener: () => void) => () => void;
 	selection: Selection;
 	selectionEditingDisabled?: boolean;
 	source: Blob;
@@ -111,9 +110,10 @@ export function SelectionTimeline({
 	onSelectionRangeMoveRequested,
 	onSelectionResetRequested,
 	onSelectionStartCommitRequested,
-	playheadUs,
+	playheadUs = 0,
 	playheadUpdatesAreLive = false,
 	readLivePlayheadUs,
+	subscribePlayheadUs,
 	selection,
 	selectionEditingDisabled = false,
 	source,
@@ -124,9 +124,6 @@ export function SelectionTimeline({
 	const playheadHandleRef = useRef<HTMLButtonElement | null>(null);
 	const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 	const [playheadFollowEnabled, setPlayheadFollowEnabled] = useState(false);
-	const [lanesWithSelectionRegion, setLanesWithSelectionRegion] = useState(
-		() => new Set<string>(),
-	);
 	const [zoom, setZoom] = useState(1);
 	const timelineViewport = useTimelineViewport({
 		laneHeaderWidthPx: TIMELINE_LANE_HEADER_WIDTH_PX,
@@ -170,20 +167,6 @@ export function SelectionTimeline({
 		[asset.durationUs, zoom],
 	);
 	const hasAudioTracks = asset.tracks.audio.length > 0;
-	const selectionIsRegionBacked = lanesWithSelectionRegion.size > 0;
-	const updateLaneSelectionRegionAvailability = useCallback(
-		(trackId: string, available: boolean) => {
-			setLanesWithSelectionRegion((current) => {
-				if (current.has(trackId) === available) return current;
-				const next = new Set(current);
-				if (available) next.add(trackId);
-				else next.delete(trackId);
-				return next;
-			});
-		},
-		[],
-	);
-	const minimumDurationUs = minimumSelectionDurationUs(selectionContext);
 	const { beginGesture, draft, isGestureActive } = useSelectionGesture({
 		activeMediaAssetCleanupScope,
 		source,
@@ -250,12 +233,6 @@ export function SelectionTimeline({
 		},
 		[seekFromLanePointer],
 	);
-	const seekFromWaveform = useCallback(
-		(playheadUs: MediaTimeUs) => {
-			if (!isGestureActive()) onPlayheadSeekRequested(playheadUs);
-		},
-		[isGestureActive, onPlayheadSeekRequested],
-	);
 	const zoomOutTimeline = useCallback(() => {
 		setZoom((currentZoom) => clampTimelineZoom(currentZoom - 0.5));
 	}, []);
@@ -272,10 +249,6 @@ export function SelectionTimeline({
 	);
 	const selectionEndPercent = mediaTimeToPercent(
 		visibleSelection.endUs,
-		asset.durationUs,
-	);
-	const playheadPercent = mediaTimeToPercent(
-		draft?.playheadUs ?? playheadUs,
 		asset.durationUs,
 	);
 	const selectionMotionClassName = !selectionEditInProgress
@@ -336,20 +309,15 @@ export function SelectionTimeline({
 		},
 		[isGestureActive, zoom],
 	);
+	const livePlayheadLoopActive =
+		playheadUpdatesAreLive &&
+		!selectionEditInProgress &&
+		Boolean(readLivePlayheadUs);
 	useLayoutEffect(() => {
 		const playheadHandle = playheadHandleRef.current;
 		const livePlayheadReader = readLivePlayheadUs;
 
-		if (!playheadHandle) {
-			return;
-		}
-
-		if (
-			!playheadUpdatesAreLive ||
-			selectionEditInProgress ||
-			!livePlayheadReader
-		) {
-			playheadHandle.style.left = `${playheadPercent}%`;
+		if (!playheadHandle || !livePlayheadLoopActive || !livePlayheadReader) {
 			return;
 		}
 
@@ -389,33 +357,59 @@ export function SelectionTimeline({
 	}, [
 		asset.durationUs,
 		centerPlayheadInScrollContainer,
-		playheadPercent,
+		livePlayheadLoopActive,
 		playheadFollowEnabled,
-		playheadUpdatesAreLive,
 		readLivePlayheadUs,
-		selectionEditInProgress,
 	]);
 
-	useEffect(() => {
-		if (!playheadFollowEnabled || selectionEditInProgress) {
+	useLayoutEffect(() => {
+		const playheadHandle = playheadHandleRef.current;
+
+		if (!playheadHandle || livePlayheadLoopActive) {
 			return;
 		}
 
-		if (playheadUpdatesAreLive && readLivePlayheadUs) {
+		const handle = playheadHandle;
+		const applyPlayhead = (scrollBehavior?: ScrollBehavior) => {
+			const currentPlayheadUs =
+				draft?.playheadUs ??
+				(subscribePlayheadUs && readLivePlayheadUs
+					? readLivePlayheadUs()
+					: playheadUs);
+			const nextPercent = mediaTimeToPercent(
+				currentPlayheadUs,
+				asset.durationUs,
+			);
+			handle.style.left = `${nextPercent}%`;
+			if (scrollBehavior && playheadFollowEnabled && !selectionEditInProgress) {
+				centerPlayheadInScrollContainer(nextPercent, scrollBehavior);
+			}
+		};
+
+		applyPlayhead(playheadUpdatesAreLive ? "auto" : "smooth");
+
+		if (
+			!subscribePlayheadUs ||
+			!readLivePlayheadUs ||
+			selectionEditInProgress
+		) {
 			return;
 		}
 
-		centerPlayheadInScrollContainer(
-			playheadPercent,
-			playheadUpdatesAreLive ? "auto" : "smooth",
-		);
+		return subscribePlayheadUs(() => {
+			applyPlayhead("smooth");
+		});
 	}, [
+		asset.durationUs,
 		centerPlayheadInScrollContainer,
-		playheadPercent,
+		draft?.playheadUs,
+		livePlayheadLoopActive,
 		playheadFollowEnabled,
 		playheadUpdatesAreLive,
+		playheadUs,
 		readLivePlayheadUs,
 		selectionEditInProgress,
+		subscribePlayheadUs,
 	]);
 
 	return (
@@ -513,28 +507,16 @@ export function SelectionTimeline({
 								<div className="relative" data-testid="selection-audio-lanes">
 									{asset.tracks.audio.map((track, trackIndex) => (
 										<WaveformLane
-											activeMediaAssetCleanupScope={
-												activeMediaAssetCleanupScope
-											}
 											audioDecision={audioMix.tracks[track.id]}
 											audioPreviewPreparing={audioPreviewPreparingTrackIds.has(
 												track.id,
 											)}
-											durationUs={asset.durationUs}
 											key={track.id}
 											lane={laneStates[track.id]}
 											laneHeaderWidthPx={TIMELINE_LANE_HEADER_WIDTH_PX}
-											minimumSelectionDurationUs={minimumDurationUs}
 											onAudioTrackIncludedChange={onAudioTrackIncludedChange}
-											onPlayheadSeekRequested={seekFromWaveform}
 											onPointerDown={seekFromLanePointer}
-											onSelectionGestureStart={beginGesture}
-											onSelectionRegionAvailabilityChange={
-												updateLaneSelectionRegionAvailability
-											}
-											selection={visibleSelection}
 											selectionEditingDisabled={selectionEditingDisabled}
-											selectionEditInProgress={selectionEditInProgress}
 											trackIndex={trackIndex}
 										/>
 									))}
@@ -552,69 +534,62 @@ export function SelectionTimeline({
 									right: 0,
 								}}
 							>
-								{selectionIsRegionBacked &&
-								draft?.origin !== "timeline" ? null : (
-									<>
-										<div
-											aria-hidden="true"
-											className={`pointer-events-none absolute inset-y-0 z-30 border-y-2 border-workbench-selected bg-transparent ${selectionMotionClassName}`}
-											data-testid="selection-range-outline"
-											style={{
-												left: `${selectionStartPercent}%`,
-												width: `${selectionEndPercent - selectionStartPercent}%`,
-											}}
-										/>
-										<button
-											aria-label="Move selection range"
-											className={`pointer-events-auto absolute inset-y-0 z-20 cursor-grab border-0 bg-transparent active:cursor-grabbing ${selectionMotionClassName}`}
-											data-selection-gesture="range"
-											disabled={selectionEditingDisabled}
-											onMouseDown={(event) => {
-												if (shouldUseMouseFallback()) {
-													beginTimelineGesture(event, "range");
-												}
-											}}
-											onPointerDown={(event) =>
-												beginTimelineGesture(event, "range")
-											}
-											style={{
-												left: `${selectionStartPercent}%`,
-												width: `${selectionEndPercent - selectionStartPercent}%`,
-											}}
-											type="button"
-										/>
-										<button
-											aria-label="Selection start handle"
-											className={`selection-boundary-handle selection-boundary-start pointer-events-auto absolute inset-y-0 z-40 cursor-ew-resize border-0 bg-transparent p-0 ${selectionMotionClassName}`}
-											data-selection-gesture="start"
-											disabled={selectionEditingDisabled}
-											onMouseDown={(event) => {
-												if (shouldUseMouseFallback()) {
-													beginTimelineGesture(event, "start");
-												}
-											}}
-											onPointerDown={(event) =>
-												beginTimelineGesture(event, "start")
-											}
-											type="button"
-										/>
-										<button
-											aria-label="Selection end handle"
-											className={`selection-boundary-handle selection-boundary-end pointer-events-auto absolute inset-y-0 z-40 cursor-ew-resize border-0 bg-transparent p-0 ${selectionMotionClassName}`}
-											data-selection-gesture="end"
-											disabled={selectionEditingDisabled}
-											onMouseDown={(event) => {
-												if (shouldUseMouseFallback()) {
-													beginTimelineGesture(event, "end");
-												}
-											}}
-											onPointerDown={(event) =>
-												beginTimelineGesture(event, "end")
-											}
-											type="button"
-										/>
-									</>
-								)}
+								<div
+									aria-hidden="true"
+									className={`pointer-events-none absolute inset-y-0 z-30 border-y-2 border-workbench-selected bg-transparent ${selectionMotionClassName}`}
+									data-testid="selection-range-outline"
+									style={{
+										left: `${selectionStartPercent}%`,
+										width: `${selectionEndPercent - selectionStartPercent}%`,
+									}}
+								/>
+								<button
+									aria-label="Move selection range"
+									className={`pointer-events-auto absolute inset-y-0 z-20 cursor-grab border-0 bg-transparent active:cursor-grabbing ${selectionMotionClassName}`}
+									data-selection-gesture="range"
+									disabled={selectionEditingDisabled}
+									onMouseDown={(event) => {
+										if (shouldUseMouseFallback()) {
+											beginTimelineGesture(event, "range");
+										}
+									}}
+									onPointerDown={(event) =>
+										beginTimelineGesture(event, "range")
+									}
+									style={{
+										left: `${selectionStartPercent}%`,
+										width: `${selectionEndPercent - selectionStartPercent}%`,
+									}}
+									type="button"
+								/>
+								<button
+									aria-label="Selection start handle"
+									className={`selection-boundary-handle selection-boundary-start pointer-events-auto absolute inset-y-0 z-40 cursor-ew-resize border-0 bg-transparent p-0 ${selectionMotionClassName}`}
+									data-selection-gesture="start"
+									disabled={selectionEditingDisabled}
+									onMouseDown={(event) => {
+										if (shouldUseMouseFallback()) {
+											beginTimelineGesture(event, "start");
+										}
+									}}
+									onPointerDown={(event) =>
+										beginTimelineGesture(event, "start")
+									}
+									type="button"
+								/>
+								<button
+									aria-label="Selection end handle"
+									className={`selection-boundary-handle selection-boundary-end pointer-events-auto absolute inset-y-0 z-40 cursor-ew-resize border-0 bg-transparent p-0 ${selectionMotionClassName}`}
+									data-selection-gesture="end"
+									disabled={selectionEditingDisabled}
+									onMouseDown={(event) => {
+										if (shouldUseMouseFallback()) {
+											beginTimelineGesture(event, "end");
+										}
+									}}
+									onPointerDown={(event) => beginTimelineGesture(event, "end")}
+									type="button"
+								/>
 								<button
 									aria-label="Playhead handle"
 									className={`pointer-events-auto absolute -top-2 bottom-0 z-30 flex w-5 -translate-x-1/2 cursor-ew-resize items-stretch justify-center border-0 bg-transparent p-0 ${playheadMotionClassName}`}
@@ -628,7 +603,6 @@ export function SelectionTimeline({
 										beginTimelineGesture(event, "playhead")
 									}
 									ref={playheadHandleRef}
-									style={{ left: `${playheadPercent}%` }}
 									type="button"
 								>
 									<span className="relative block w-0.5 bg-workbench-playhead">

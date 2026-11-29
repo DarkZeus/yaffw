@@ -16,9 +16,9 @@ import {
 	PREVIEW_AUDIO_WINDOW_LOW_WATER_SECONDS,
 } from "./preview-audio-window-policy";
 import type { PreviewGainChangeMode } from "./preview-gain-transition";
-import { createPreviewOutputTime } from "./preview-output-time";
-import { PREVIEW_OUTPUT_TIMING_ENABLED } from "./preview-output-timing-enabled";
 import { createScheduledWindowEngine } from "./scheduled-window-engine";
+
+const EMPTY_TRACK_FAILURES: ReadonlyMap<string, string> = new Map();
 
 export function canUsePreviewAudioEngine(asset: ReadyMediaAsset) {
 	return (
@@ -33,7 +33,6 @@ export async function createPreviewAudioEngine({
 	createAudioContext = () =>
 		new AudioContext() as unknown as PreviewAudioContextLike,
 	provider,
-	outputTimingEnabled = PREVIEW_OUTPUT_TIMING_ENABLED,
 	outputChannels,
 	resources,
 	initialTimeSeconds = 0,
@@ -53,7 +52,6 @@ export async function createPreviewAudioEngine({
 		);
 		scheduler = createScheduledWindowEngine({
 			createAudioContext: () => audioContext,
-			contextLifecycleManaged: true,
 			durationSeconds: provider.durationSeconds,
 			horizonSeconds: PREVIEW_AUDIO_WINDOW_HORIZON_SECONDS,
 			lowWaterSeconds: PREVIEW_AUDIO_WINDOW_LOW_WATER_SECONDS,
@@ -66,7 +64,6 @@ export async function createPreviewAudioEngine({
 		throw error;
 	}
 	const graph = ownedGraph;
-	const outputTime = createPreviewOutputTime();
 	const controller = createPreviewAudioWindowController(
 		provider,
 		scheduler,
@@ -103,32 +100,9 @@ export async function createPreviewAudioEngine({
 	return {
 		destroy,
 		getCurrentTime: controller.getCurrentTime,
-		getPresentationTime() {
-			const fallback = controller.getCurrentTime();
-			if (!outputTimingEnabled) return fallback;
-			let timestamp:
-				| ReturnType<NonNullable<PreviewAudioContextLike["getOutputTimestamp"]>>
-				| undefined;
-			try {
-				timestamp = audioContext.getOutputTimestamp?.();
-			} catch {
-				/* Browser timestamp unavailable. */
-			}
-			return outputTime.read({
-				epoch:
-					controller.getPlaybackState() === "playing"
-						? scheduler.getPlaybackEpoch()
-						: null,
-				renderingTimeSeconds: fallback,
-				contextTimeSeconds: audioContext.currentTime,
-				performanceTimeMilliseconds: performance.now(),
-				timestamp,
-			});
-		},
 		getStatus: scheduler.getStatus,
 		getPlaybackState: controller.getPlaybackState,
 		subscribe: (...args) => controller.subscribe(...args),
-		getMetrics: controller.getMetrics,
 		pause: () => controller.pause(),
 		play: (...args) => controller.play(...args),
 		retryTrack: (...args) => controller.retryTrack(...args),
@@ -136,15 +110,17 @@ export async function createPreviewAudioEngine({
 		setPlaybackRate: (...args) => controller.setPlaybackRate(...args),
 		setPlaybackEnd: scheduler.setPlaybackEnd,
 		readMeterSnapshot(sampleSignal = true) {
-			const failures = new Map<string, string>();
+			let failures: Map<string, string> | null = null;
 			for (const trackId of provider.trackIds) {
 				const readiness = scheduler.getTrackReadiness(trackId);
-				if (readiness?.kind === "failure")
+				if (readiness?.kind === "failure") {
+					failures ??= new Map<string, string>();
 					failures.set(trackId, readiness.reason);
+				}
 			}
 			return graph.readMeterSnapshot(
 				sampleSignal && scheduler.isPlaying(),
-				failures,
+				failures ?? EMPTY_TRACK_FAILURES,
 				controller.isTrackRetrying,
 			);
 		},

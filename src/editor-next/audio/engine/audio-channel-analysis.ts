@@ -10,7 +10,7 @@ export type ChannelAnalysis = {
 };
 
 export type ResolvedChannelTransform = {
-	analysis: ChannelAnalysis;
+	analysis: ChannelAnalysis | null;
 	resolvedMode: Exclude<AudioTrackChannelMode, "auto-one-sided-stereo">;
 };
 
@@ -18,6 +18,13 @@ export function resolveChannelTransform(
 	audioBuffer: AudioBuffer,
 	requestedMode: AudioTrackChannelMode,
 ): ResolvedChannelTransform {
+	if (requestedMode === "preserve" || requestedMode === "average-to-mono") {
+		return {
+			analysis: null,
+			resolvedMode: requestedMode,
+		};
+	}
+
 	const analysis = analyzeChannelActivity(audioBuffer);
 
 	if (requestedMode !== "auto-one-sided-stereo") {

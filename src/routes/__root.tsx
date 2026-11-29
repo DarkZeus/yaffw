@@ -1,6 +1,5 @@
 import { Outlet, createRootRoute } from "@tanstack/react-router";
 import { ThemeProvider } from "next-themes";
-import { Toaster } from "@/components/ui/sonner";
 
 export const Route = createRootRoute({
 	component: RootComponent,
@@ -12,7 +11,6 @@ function RootComponent() {
 			<main className="relative flex min-h-svh w-full flex-col overflow-hidden bg-transparent">
 				<Outlet />
 			</main>
-			<Toaster expand={true} />
 		</ThemeProvider>
 	);
 }

@@ -75,27 +75,29 @@ export async function renderBrowserAudioMix({
 
 		const startSeconds = selection.startUs / 1_000_000;
 		const endSeconds = selection.endUs / 1_000_000;
-		const decodedTracks = [];
+		throwIfAborted(signal);
+		const decodedTracks = await Promise.all(
+			selectedTracks.map(async ({ planTrack, track }) => {
+				throwIfAborted(signal);
+				const [numberOfChannels, sampleRate] = await Promise.all([
+					track.getNumberOfChannels(),
+					track.getSampleRate(),
+				]);
+				const decoded = await decodeMediabunnyAudioTrackRange({
+					endSeconds,
+					format: { numberOfChannels, sampleRate },
+					signal,
+					startSeconds,
+					track,
+				});
 
-		for (const { planTrack, track } of selectedTracks) {
-			throwIfAborted(signal);
-			const [numberOfChannels, sampleRate] = await Promise.all([
-				track.getNumberOfChannels(),
-				track.getSampleRate(),
-			]);
-			const decoded = await decodeMediabunnyAudioTrackRange({
-				endSeconds,
-				format: { numberOfChannels, sampleRate },
-				signal,
-				startSeconds,
-				track,
-			});
-
-			decodedTracks.push({
-				decoded,
-				planTrack,
-			});
-		}
+				return {
+					decoded,
+					planTrack,
+				};
+			}),
+		);
+		throwIfAborted(signal);
 
 		const sampleRate = decodedTracks[0].decoded.sampleRate;
 		const outputChannels = mixPlan.outputChannels;
@@ -126,7 +128,7 @@ export async function renderBrowserAudioMix({
 				inputBuffer: decoded,
 				outputBuffer: transformed,
 			});
-			const volumeAdjusted = applyGainToAudioBuffer(
+			const volumeAdjusted = scaleAudioBufferInPlace(
 				channelCompensated,
 				planTrack.trackVolumeGain,
 			);
@@ -157,6 +159,13 @@ function createTransformedAudioBuffer(
 		outputChannels: number;
 	},
 ): AudioBuffer {
+	if (
+		channelMode === "preserve" &&
+		outputChannels === audioBuffer.numberOfChannels
+	) {
+		return audioBuffer;
+	}
+
 	const transformed = createBrowserAudioBuffer({
 		length: audioBuffer.length,
 		numberOfChannels: outputChannels,
@@ -230,6 +239,10 @@ function createChannelCompensatedAudioBuffer({
 	inputBuffer: AudioBuffer;
 	outputBuffer: AudioBuffer;
 }): AudioBuffer {
+	if (channelTransform.analysis === null) {
+		return outputBuffer;
+	}
+
 	const sourceChannel = sourceChannelForChannelMode(
 		channelTransform.resolvedMode,
 		inputBuffer,
@@ -251,7 +264,7 @@ function createChannelCompensatedAudioBuffer({
 		return outputBuffer;
 	}
 
-	return applyGainToAudioBuffer(
+	return scaleAudioBufferInPlace(
 		outputBuffer,
 		Math.sqrt(activeInputChannelCount / effectiveOutputChannelCount),
 	);
@@ -272,7 +285,7 @@ function createPeakSafeAudioBuffer(
 		return audioBuffer;
 	}
 
-	return applyGainToAudioBuffer(audioBuffer, peakSafetyTarget / peak);
+	return scaleAudioBufferInPlace(audioBuffer, peakSafetyTarget / peak);
 }
 
 function sourceChannelForChannelMode(
@@ -355,7 +368,7 @@ function measureAudioBufferPeak(audioBuffer: AudioBuffer): number {
 	return peak;
 }
 
-function applyGainToAudioBuffer(
+function scaleAudioBufferInPlace(
 	audioBuffer: AudioBuffer,
 	gain: number,
 ): AudioBuffer {
@@ -363,22 +376,15 @@ function applyGainToAudioBuffer(
 		return audioBuffer;
 	}
 
-	const adjustedBuffer = createBrowserAudioBuffer({
-		length: audioBuffer.length,
-		numberOfChannels: audioBuffer.numberOfChannels,
-		sampleRate: audioBuffer.sampleRate,
-	});
-
 	for (let channel = 0; channel < audioBuffer.numberOfChannels; channel += 1) {
-		const sourceData = audioBuffer.getChannelData(channel);
-		const outputData = adjustedBuffer.getChannelData(channel);
+		const channelData = audioBuffer.getChannelData(channel);
 
-		for (let index = 0; index < sourceData.length; index += 1) {
-			outputData[index] = sourceData[index] * gain;
+		for (let index = 0; index < channelData.length; index += 1) {
+			channelData[index] *= gain;
 		}
 	}
 
-	return adjustedBuffer;
+	return audioBuffer;
 }
 
 function dbToLinear(db: number): number {

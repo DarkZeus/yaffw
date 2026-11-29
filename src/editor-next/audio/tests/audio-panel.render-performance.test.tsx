@@ -110,6 +110,64 @@ describe("AudioPanel live meter render isolation", () => {
 			buttonRenderCountAfterInitialMeters,
 		);
 	});
+
+	it("does not sample meters while no AudioPanel consumer is mounted", () => {
+		const readMeterSnapshot = vi.fn(() =>
+			createMeterSnapshot({
+				combinedPeaks: [0.5, 0.5],
+				trackPeaks: {
+					"audio-desktop": [0.1, 0.1],
+					"audio-voice": [0.5, 0.5],
+				},
+			}),
+		);
+		const clock = createMeteringClock(readMeterSnapshot);
+		const audioMix = createDefaultAudioMix(readyAsset);
+
+		const { rerender } = render(
+			<PreviewAudioMonitoringProvider assetId={readyAsset.id}>
+				<PreviewMeteringProvider asset={readyAsset}>
+					<PreviewMeteringSourceProbe
+						source={{ ...clock, retryTrack: () => undefined }}
+					/>
+				</PreviewMeteringProvider>
+			</PreviewAudioMonitoringProvider>,
+		);
+
+		act(() => {
+			vi.advanceTimersByTime(500);
+		});
+		expect(readMeterSnapshot).not.toHaveBeenCalled();
+
+		rerender(
+			<PreviewAudioMonitoringProvider assetId={readyAsset.id}>
+				<PreviewMeteringProvider asset={readyAsset}>
+					<PreviewMeteringSourceProbe
+						source={{ ...clock, retryTrack: () => undefined }}
+					/>
+					<AudioPanel asset={readyAsset} audioMix={audioMix} />
+				</PreviewMeteringProvider>
+			</PreviewAudioMonitoringProvider>,
+		);
+		expect(readMeterSnapshot).toHaveBeenCalled();
+	});
+
+	it("renders unavailable meters instead of fake static levels when uncontrolled", () => {
+		const audioMix = createDefaultAudioMix(readyAsset);
+		render(
+			<PreviewAudioMonitoringProvider assetId={readyAsset.id}>
+				<AudioPanel asset={readyAsset} audioMix={audioMix} />
+			</PreviewAudioMonitoringProvider>,
+		);
+
+		expect(
+			screen.getByLabelText("Voice preview meter").getAttribute("data-state"),
+		).toBe("unavailable");
+		expect(
+			screen.getByLabelText("Master output meter").getAttribute("data-state"),
+		).toBe("unavailable");
+		expect(screen.queryByRole("meter")).toBeNull();
+	});
 });
 
 const readyAsset = {

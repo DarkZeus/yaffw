@@ -21,10 +21,13 @@ import {
 	PictureInPicture2,
 	Play,
 } from "lucide-react";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import type { MediaTimeUs, Selection } from "@/editor-core/model";
 import { formatMediaTime } from "../../media-time/format/media-time-presentation";
 import "./preview-video-skin.css";
+
+const noopSubscribe = () => () => {};
+const zeroSnapshot = () => 0;
 
 /** Video.js owns viewer presentation and fullscreen. All play/seek requests go
  * through YAFFW's transport, including in audio-master mode and while scrubbing.
@@ -39,6 +42,8 @@ export function PreviewVideoSkin({
 	onSeek,
 	onTogglePlayback,
 	playheadUs,
+	getPlayheadUs,
+	subscribePlayheadUs,
 }: {
 	children: ReactNode;
 	durationUs: MediaTimeUs;
@@ -48,7 +53,9 @@ export function PreviewVideoSkin({
 	onChapterSelected?: (selection: Selection) => void;
 	onSeek: (timeUs: MediaTimeUs) => void;
 	onTogglePlayback: () => void;
-	playheadUs: MediaTimeUs;
+	playheadUs?: MediaTimeUs;
+	getPlayheadUs?: () => MediaTimeUs;
+	subscribePlayheadUs?: (listener: () => void) => () => void;
 }) {
 	return (
 		<Container className="preview-video-skin" ref={fullscreenRef}>
@@ -79,26 +86,13 @@ export function PreviewVideoSkin({
 								<Play aria-hidden="true" />
 							)}
 						</button>
-						<span className="preview-video-time">
-							{formatMediaTime(playheadUs)}
-						</span>
-						<Slider.Root
-							className="preview-video-slider"
-							label="Seek preview"
-							max={durationUs}
-							min={0}
-							onValueChange={onSeek}
-							step={1_000_000}
-							value={playheadUs}
-						>
-							<Slider.Track className="preview-video-track">
-								<Slider.Fill className="preview-video-fill" />
-							</Slider.Track>
-							<Slider.Thumb
-								aria-valuetext={formatMediaTime(playheadUs)}
-								className="preview-video-thumb"
-							/>
-						</Slider.Root>
+						<PreviewVideoTimeline
+							durationUs={durationUs}
+							getPlayheadUs={getPlayheadUs}
+							onSeek={onSeek}
+							playheadUs={playheadUs}
+							subscribePlayheadUs={subscribePlayheadUs}
+						/>
 						<span className="preview-video-time preview-video-duration">
 							{formatMediaTime(durationUs)}
 						</span>
@@ -128,6 +122,55 @@ export function PreviewVideoSkin({
 				</Controls.Content>
 			</Controls.Root>
 		</Container>
+	);
+}
+
+function PreviewVideoTimeline({
+	durationUs,
+	onSeek,
+	playheadUs,
+	getPlayheadUs,
+	subscribePlayheadUs,
+}: {
+	durationUs: MediaTimeUs;
+	onSeek: (timeUs: MediaTimeUs) => void;
+	playheadUs?: MediaTimeUs;
+	getPlayheadUs?: () => MediaTimeUs;
+	subscribePlayheadUs?: (listener: () => void) => () => void;
+}) {
+	const subscribedPlayheadUs = useSyncExternalStore(
+		subscribePlayheadUs ?? noopSubscribe,
+		getPlayheadUs ?? zeroSnapshot,
+		getPlayheadUs ?? zeroSnapshot,
+	);
+	const currentPlayheadUs =
+		subscribePlayheadUs && getPlayheadUs
+			? subscribedPlayheadUs
+			: (playheadUs ?? 0);
+
+	return (
+		<>
+			<span className="preview-video-time">
+				{formatMediaTime(currentPlayheadUs)}
+			</span>
+			<Slider.Root
+				className="preview-video-slider"
+				label="Seek preview"
+				max={durationUs}
+				min={0}
+				onValueChange={onSeek}
+				step={1_000_000}
+				value={currentPlayheadUs}
+			>
+				<Slider.Track className="preview-video-track">
+					<Slider.Fill className="preview-video-fill" />
+				</Slider.Track>
+				<Slider.Thumb
+					aria-valuetext={formatMediaTime(currentPlayheadUs)}
+					className="preview-video-thumb"
+				/>
+			</Slider.Root>
+		</>
 	);
 }
 

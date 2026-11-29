@@ -15,6 +15,7 @@
 		"src/routeTree.gen.ts",
 		"pnpm-lock.yaml",
 		"docs/**",
+		"marketing/**",
 		"public/**",
 		"prototypes/nle/media/**",
 		"CONTEXT.md",

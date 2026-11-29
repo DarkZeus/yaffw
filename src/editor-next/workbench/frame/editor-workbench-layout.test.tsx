@@ -82,6 +82,12 @@ function Workbench({ onMount = () => {} }: { onMount?: () => void }) {
 	);
 }
 
+function workspaceRoot(): HTMLElement {
+	const element = document.querySelector<HTMLElement>(".workbench-workspace");
+	if (!element) throw new Error("Missing workbench workspace");
+	return element;
+}
+
 function panelContent(id: string): HTMLElement {
 	const element = document.querySelector<HTMLElement>(
 		`[data-workbench-panel="${id}"]`,
@@ -121,31 +127,50 @@ function mockNarrowViewport() {
 }
 
 describe("customizable workbench layout", () => {
-	it("arms panel hover feedback only while Alt is held and clears it on focus loss", () => {
-		render(<Workbench />);
-		const content = panelContent("preview");
-		expect(content.hasAttribute("data-layout-drag-ready")).toBe(false);
+	it("arms panel hover feedback only while Alt is held and clears it on focus loss without re-rendering panels", () => {
+		let viewerRenders = 0;
+		function CountingViewer() {
+			viewerRenders += 1;
+			return <p>Viewer</p>;
+		}
+		render(
+			<EditorWorkbenchLayout
+				viewer={<CountingViewer />}
+				transport={<LayoutCommands />}
+				selection={<p>Selection content</p>}
+				inspector={{
+					media: <p>Media content</p>,
+					audio: <p>Audio content</p>,
+					export: <p>Export content</p>,
+				}}
+			/>,
+		);
+		const workspace = workspaceRoot();
+		const initialRenders = viewerRenders;
+		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
 		fireEvent.keyDown(window, { key: "Alt", altKey: true });
-		expect(content.hasAttribute("data-layout-drag-ready")).toBe(true);
+		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(true);
 		fireEvent.keyUp(window, { key: "Alt", altKey: false });
-		expect(content.hasAttribute("data-layout-drag-ready")).toBe(false);
+		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
 		fireEvent.keyDown(window, { key: "Alt", altKey: true });
 		fireEvent.blur(window);
-		expect(content.hasAttribute("data-layout-drag-ready")).toBe(false);
+		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
 		fireEvent.keyDown(window, { key: "Alt", altKey: true });
 		fireEvent(document, new Event("visibilitychange"));
-		expect(content.hasAttribute("data-layout-drag-ready")).toBe(false);
+		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
+		expect(viewerRenders).toBe(initialRenders);
 	});
 
 	it("reconciles Alt held or released outside the window when the pointer returns", () => {
 		vi.stubGlobal("PointerEvent", MouseEvent);
 		try {
 			render(<Workbench />);
+			const workspace = workspaceRoot();
 			const content = panelContent("preview");
 			fireEvent.pointerMove(content, { altKey: true });
-			expect(content.hasAttribute("data-layout-drag-ready")).toBe(true);
+			expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(true);
 			fireEvent.pointerMove(content, { altKey: false });
-			expect(content.hasAttribute("data-layout-drag-ready")).toBe(false);
+			expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
 		} finally {
 			vi.unstubAllGlobals();
 		}

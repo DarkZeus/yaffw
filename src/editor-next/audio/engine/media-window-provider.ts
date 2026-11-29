@@ -829,7 +829,7 @@ function collectPcmSlices(
 			segment.startSeconds + frameOffset / segment.sampleRate;
 		slices.push({
 			channels: segment.channels.map((channel) =>
-				channel.slice(frameOffset, endFrame),
+				channel.subarray(frameOffset, endFrame),
 			),
 			startSeconds: sliceStartSeconds,
 		});
@@ -855,7 +855,7 @@ function consumeSegmentsThrough(segments: PcmSegment[], endSeconds: number) {
 			Math.round((endSeconds - segment.startSeconds) * segment.sampleRate),
 		);
 		segment.channels = segment.channels.map((channel) =>
-			channel.slice(consumedFrames),
+			channel.subarray(consumedFrames),
 		);
 		segment.startSeconds += consumedFrames / segment.sampleRate;
 	}

@@ -102,9 +102,8 @@
 		opacity: 0;
 		transition: opacity 200ms ease;
 	}
-	.workbench-tabset:has(
-			.workbench-panel-body[data-layout-drag-ready]:hover
-		)::after {
+	.workbench-workspace[data-layout-drag-ready]
+		.workbench-tabset:has(.workbench-panel-body:hover)::after {
 		opacity: 1;
 		transition-duration: 125ms;
 	}

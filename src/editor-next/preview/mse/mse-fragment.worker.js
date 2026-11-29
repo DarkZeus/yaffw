@@ -17,7 +17,6 @@ const MUXER_VIDEO_TIMESCALE = 57600;
 let video;
 let audio;
 let fragments;
-let verifyPackets;
 
 self.addEventListener("message", ({ data }) => {
 	void run(data).then(
@@ -26,9 +25,8 @@ self.addEventListener("message", ({ data }) => {
 	);
 });
 
-async function run({ type, file, index, verify, includeAudio = true }) {
+async function run({ type, file, index, includeAudio = true }) {
 	if (type === "open") {
-		verifyPackets = verify;
 		return { result: await open(file, includeAudio) };
 	}
 
@@ -62,7 +60,7 @@ async function open(file, includeAudio) {
 		(audioTrack && (await audioTrack.getCodec()) !== "aac")
 	) {
 		throw new Error(
-			"This prototype expects H.264 video and optional AAC audio in an MP4.",
+			"MSE preview expects H.264 video and optional AAC audio in an MP4.",
 		);
 	}
 
@@ -79,14 +77,12 @@ async function open(file, includeAudio) {
 		fragment.bytes += packet.byteLength;
 		if (fragment.bytes > maxVideoBytes) {
 			throw new Error(
-				"A keyframe interval exceeds the prototype's 112 MiB video payload budget.",
+				"A keyframe interval exceeds the 112 MiB video payload budget.",
 			);
 		}
 	}
 	if (fragments.length === 0 || fragments[0].start !== 0) {
-		throw new Error(
-			"The prototype expects a video track starting at time zero.",
-		);
+		throw new Error("MSE preview expects a video track starting at time zero.");
 	}
 
 	return {
@@ -94,7 +90,6 @@ async function open(file, includeAudio) {
 		videoMime: video.mime,
 		fragments,
 		duration,
-		videoDuration: await videoTrack.computeDuration(),
 	};
 }
 
@@ -153,7 +148,6 @@ async function mux({ sink, kind, config }, start, end, first) {
 			: undefined;
 	await output.start();
 	let payloadBytes = 0;
-	const packets = [];
 	let packetCount = 0;
 	let minTimestamp = Infinity;
 	for await (const encodedPacket of sink.packets(
@@ -168,14 +162,11 @@ async function mux({ sink, kind, config }, start, end, first) {
 		);
 		payloadBytes += encodedPacket.byteLength;
 		packetCount++;
-		if (verifyPackets) packets.push(encodedPacket.data);
 	}
 	source.close();
 	await output.finalize();
 	if (packetCount === 0) return null;
 
-	// One track per fragment means the mdat payload is just these packets in
-	// decode order. Check it in place while we still have their source bytes.
 	const buffer = target.buffer;
 	const box = new DataView(buffer, mdatStart);
 	const mdatSize = box.getUint32(0);
@@ -183,19 +174,10 @@ async function mux({ sink, kind, config }, start, end, first) {
 		throw new Error("Unexpected fragment payload size.");
 	}
 	const mediaEnd = mdatStart + mdatSize;
-	const bytes = new Uint8Array(buffer);
-	let position = mdatStart + 8;
-	for (const data of packets) {
-		for (let index = 0; index < data.byteLength; index++) {
-			if (bytes[position++] !== data[index]) {
-				throw new Error("Fragment differs from the original encoded packets.");
-			}
-		}
-	}
 	const quantizedStart = videoTrack
 		? Math.floor(moofStartTimestamp * MUXER_VIDEO_TIMESCALE) /
 			MUXER_VIDEO_TIMESCALE
 		: moofStartTimestamp;
 	const startTime = Math.min(minTimestamp, quantizedStart);
-	return { buffer, initBytes, mediaEnd, packetCount, startTime };
+	return { buffer, initBytes, mediaEnd, startTime };
 }

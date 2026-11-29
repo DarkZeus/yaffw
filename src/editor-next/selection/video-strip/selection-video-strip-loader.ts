@@ -219,7 +219,7 @@ async function loadThumbnails(
 	};
 }
 
-export function createBoundedVideoStripThumbnailTimestamps({
+function createBoundedVideoStripThumbnailTimestamps({
 	endTimestamp,
 	firstTimestamp,
 	timestampsUs,

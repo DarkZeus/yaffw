@@ -17,16 +17,17 @@ import {
 } from "./preview-metering-live";
 
 const SIGNAL_SAMPLE_INTERVAL_MS = 50;
-const PAUSED_READINESS_POLL_INTERVAL_MS = 250;
 
 type MeteringPhase = "sampling" | "decaying" | "settled";
 
 export function useLivePreviewMetering({
 	clock,
+	enabled = true,
 	knownTrackIds,
 	now = browserNowMs,
 }: {
 	clock: LivePreviewMeteringClock | null;
+	enabled?: boolean;
 	knownTrackIds: string[];
 	now?: () => number;
 }): LivePreviewMeteringState {
@@ -38,7 +39,7 @@ export function useLivePreviewMetering({
 	} | null>(null);
 
 	useEffect(() => {
-		if (!clock) return;
+		if (!clock || !enabled) return;
 		const source = clock;
 
 		let phase: MeteringPhase = "settled";
@@ -114,15 +115,13 @@ export function useLivePreviewMetering({
 				displayTimeMs === null || !sampleSignal ? paint(nowMs) : true;
 			if (animate) scheduleFrame(owner);
 
-			const delay =
-				phase === "sampling"
-					? SIGNAL_SAMPLE_INTERVAL_MS
-					: PAUSED_READINESS_POLL_INTERVAL_MS;
-			pollId = window.setTimeout(() => {
-				if (owner !== generation) return;
-				pollId = null;
-				refreshTarget(owner);
-			}, delay);
+			if (phase === "sampling") {
+				pollId = window.setTimeout(() => {
+					if (owner !== generation) return;
+					pollId = null;
+					refreshTarget(owner);
+				}, SIGNAL_SAMPLE_INTERVAL_MS);
+			}
 		}
 
 		const unsubscribe = source.subscribeToPlaybackStateChange(() => {
@@ -137,9 +136,9 @@ export function useLivePreviewMetering({
 			cancelScheduledWork();
 			unsubscribe();
 		};
-	}, [clock]);
+	}, [clock, enabled]);
 
-	return clock && published?.clock === clock
+	return clock && enabled && published?.clock === clock
 		? published.state
 		: PREPARING_PREVIEW_METERS;
 }

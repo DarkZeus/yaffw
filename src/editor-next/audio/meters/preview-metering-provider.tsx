@@ -28,8 +28,12 @@ type RegisterPreviewMeteringSource = (
 	source: PreviewMeteringSource,
 ) => () => void;
 
+type RegisterPreviewMeteringConsumer = () => () => void;
+
 const PreviewMeteringSourceContext =
 	createContext<RegisterPreviewMeteringSource | null>(null);
+const PreviewMeteringConsumerContext =
+	createContext<RegisterPreviewMeteringConsumer | null>(null);
 const PreviewMeteringDisplayContext =
 	createContext<PreviewMeteringDisplay | null>(null);
 
@@ -41,12 +45,14 @@ export function PreviewMeteringProvider({
 	children: ReactNode;
 }) {
 	const [source, setSource] = useState<PreviewMeteringSource | null>(null);
+	const [consumerCount, setConsumerCount] = useState(0);
 	const knownTrackIds = useMemo(
 		() => asset.tracks.audio.map((track) => track.id),
 		[asset.tracks.audio],
 	);
 	const meteringState = useLivePreviewMetering({
 		clock: source,
+		enabled: consumerCount > 0,
 		knownTrackIds,
 	});
 	const sourceRef = useRef(source);
@@ -65,6 +71,13 @@ export function PreviewMeteringProvider({
 		},
 		[],
 	);
+	const registerConsumer = useCallback<RegisterPreviewMeteringConsumer>(() => {
+		setConsumerCount((count) => count + 1);
+
+		return () => {
+			setConsumerCount((count) => Math.max(0, count - 1));
+		};
+	}, []);
 	const retryUnavailableTrack = useCallback((trackId: string) => {
 		const track = trackStatesRef.current[trackId];
 		if (track?.status !== "unavailable" || track.retryStatus !== "available") {
@@ -84,9 +97,11 @@ export function PreviewMeteringProvider({
 
 	return (
 		<PreviewMeteringSourceContext.Provider value={registerSource}>
-			<PreviewMeteringDisplayContext.Provider value={display}>
-				{children}
-			</PreviewMeteringDisplayContext.Provider>
+			<PreviewMeteringConsumerContext.Provider value={registerConsumer}>
+				<PreviewMeteringDisplayContext.Provider value={display}>
+					{children}
+				</PreviewMeteringDisplayContext.Provider>
+			</PreviewMeteringConsumerContext.Provider>
 		</PreviewMeteringSourceContext.Provider>
 	);
 }
@@ -104,5 +119,16 @@ export function usePreviewMeteringSource(source: PreviewMeteringSource) {
 }
 
 export function usePreviewMeteringDisplay(): PreviewMeteringDisplay | null {
-	return useContext(PreviewMeteringDisplayContext);
+	const registerConsumer = useContext(PreviewMeteringConsumerContext);
+	const display = useContext(PreviewMeteringDisplayContext);
+
+	useEffect(() => {
+		if (!registerConsumer) {
+			return;
+		}
+
+		return registerConsumer();
+	}, [registerConsumer]);
+
+	return display;
 }

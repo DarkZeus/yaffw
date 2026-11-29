@@ -199,6 +199,35 @@ describe("AudioPacketTimeline", () => {
 		expect(timeline.gaps()).toEqual([]);
 		expect(timeline.presentedRanges()).toEqual(timeline.declaredRanges());
 	});
+
+	it("sorts out-of-order packets and evicts old durations past the 64-packet ring buffer", () => {
+		const timeline = new AudioPacketTimeline({
+			packetDurationsMaySpanGaps: true,
+			sampleRate: 48_000,
+		});
+		// Seed 40 short packets followed by 64 longer packets so the 64-slot ring
+		// buffer only retains the newer 0.04s cadence.
+		let cursor = 0;
+		for (let i = 0; i < 40; i += 1) {
+			timeline.add({ startSeconds: cursor, endSeconds: cursor + 0.02 });
+			cursor += 0.02;
+		}
+		for (let i = 0; i < 64; i += 1) {
+			timeline.add({ startSeconds: cursor, endSeconds: cursor + 0.04 });
+			cursor += 0.04;
+		}
+		// Add an out-of-order packet and a gap-spanning packet using the new 0.04s median.
+		timeline.add({ startSeconds: cursor + 1, endSeconds: cursor + 1.04 });
+		timeline.add({ startSeconds: cursor, endSeconds: cursor + 1 });
+		timeline.sort();
+
+		expect(timeline.gaps()).toEqual([
+			{
+				startSeconds: expect.closeTo(cursor + 0.04, 9),
+				endSeconds: expect.closeTo(cursor + 1, 9),
+			},
+		]);
+	});
 });
 
 function createTimeline(

@@ -47,7 +47,7 @@ export type LoadingSession = {
 } & BaseSessionState;
 
 export type ExportJob = {
-	cancellation: "unavailable" | "available" | "requested";
+	cancellation: "available" | "requested";
 	id: string;
 	progress: ExportProgress;
 };
@@ -157,7 +157,6 @@ export type EditorSessionAction =
 			type: "output-settings.applied";
 	  }
 	| {
-			cancelSupported: boolean;
 			jobId: string;
 			review: ExportCapabilityReview;
 			type: "export.started";
@@ -255,84 +254,47 @@ export function editorSessionReducer(
 				technicalDetails: action.technicalDetails,
 			};
 		case "selection.start.setFromPlayhead":
-			if (!canChangeEditingDecisions(state)) {
-				return state;
-			}
-
-			return {
-				...state,
-				export: resetExportReviewAfterEditingDecision(state.export),
-				selection: setSelectionStartFromPlayhead(
-					state.selection,
-					action.playheadUs,
-					{
-						durationUs: state.asset.durationUs,
-						frameTiming: state.asset.frameTiming,
-					},
-				),
-			};
+			return updateReadySelection(state, (ready) =>
+				setSelectionStartFromPlayhead(ready.selection, action.playheadUs, {
+					durationUs: ready.asset.durationUs,
+					frameTiming: ready.asset.frameTiming,
+				}),
+			);
 		case "selection.end.setFromPlayhead":
-			if (!canChangeEditingDecisions(state)) {
-				return state;
-			}
-
-			return {
-				...state,
-				export: resetExportReviewAfterEditingDecision(state.export),
-				selection: setSelectionEndFromPlayhead(
-					state.selection,
-					action.playheadUs,
-					{
-						durationUs: state.asset.durationUs,
-						frameTiming: state.asset.frameTiming,
-					},
-				),
-			};
+			return updateReadySelection(state, (ready) =>
+				setSelectionEndFromPlayhead(ready.selection, action.playheadUs, {
+					durationUs: ready.asset.durationUs,
+					frameTiming: ready.asset.frameTiming,
+				}),
+			);
 		case "selection.range.moved":
-			if (!canChangeEditingDecisions(state)) {
-				return state;
-			}
-
-			return {
-				...state,
-				export: resetExportReviewAfterEditingDecision(state.export),
-				selection: moveSelectionRangeByDelta(state.selection, action.deltaUs, {
-					durationUs: state.asset.durationUs,
-					frameTiming: state.asset.frameTiming,
+			return updateReadySelection(state, (ready) =>
+				moveSelectionRangeByDelta(ready.selection, action.deltaUs, {
+					durationUs: ready.asset.durationUs,
+					frameTiming: ready.asset.frameTiming,
 				}),
-			};
+			);
 		case "selection.replaced":
-			if (!canChangeEditingDecisions(state)) {
-				return state;
-			}
-
-			return {
-				...state,
-				export: resetExportReviewAfterEditingDecision(state.export),
-				selection: replaceSelection(action.selection, {
-					durationUs: state.asset.durationUs,
-					frameTiming: state.asset.frameTiming,
+			return updateReadySelection(state, (ready) =>
+				replaceSelection(action.selection, {
+					durationUs: ready.asset.durationUs,
+					frameTiming: ready.asset.frameTiming,
 				}),
-			};
+			);
 		case "selection.reset":
-			if (!canChangeEditingDecisions(state)) {
-				return state;
-			}
-
-			return {
-				...state,
-				export: resetExportReviewAfterEditingDecision(state.export),
-				selection: resetSelection({
-					durationUs: state.asset.durationUs,
-					frameTiming: state.asset.frameTiming,
+			return updateReadySelection(state, (ready) =>
+				resetSelection({
+					durationUs: ready.asset.durationUs,
+					frameTiming: ready.asset.frameTiming,
 				}),
-			};
-		case "audio.track.include.set":
+			);
+		case "audio.track.include.set": {
 			if (!canChangeEditingDecisions(state)) {
 				return state;
 			}
 
-			if (!state.audioMix.tracks[action.trackId]) {
+			const track = state.audioMix.tracks[action.trackId];
+			if (!track || track.include === action.include) {
 				return state;
 			}
 
@@ -343,19 +305,21 @@ export function editorSessionReducer(
 					tracks: {
 						...state.audioMix.tracks,
 						[action.trackId]: {
-							...state.audioMix.tracks[action.trackId],
+							...track,
 							include: action.include,
 						},
 					},
 				},
 				export: resetExportReviewAfterEditingDecision(state.export),
 			};
-		case "audio.track.channelMode.set":
+		}
+		case "audio.track.channelMode.set": {
 			if (!canChangeEditingDecisions(state)) {
 				return state;
 			}
 
-			if (!state.audioMix.tracks[action.trackId]) {
+			const track = state.audioMix.tracks[action.trackId];
+			if (!track || track.channelMode === action.channelMode) {
 				return state;
 			}
 
@@ -366,19 +330,28 @@ export function editorSessionReducer(
 					tracks: {
 						...state.audioMix.tracks,
 						[action.trackId]: {
-							...state.audioMix.tracks[action.trackId],
+							...track,
 							channelMode: action.channelMode,
 						},
 					},
 				},
 				export: resetExportReviewAfterEditingDecision(state.export),
 			};
-		case "audio.track.volume.set":
+		}
+		case "audio.track.volume.set": {
 			if (!canChangeEditingDecisions(state)) {
 				return state;
 			}
 
-			if (!state.audioMix.tracks[action.trackId]) {
+			const track = state.audioMix.tracks[action.trackId];
+			if (!track) {
+				return state;
+			}
+
+			const volumePercent = normalizeAudioTrackVolumePercent(
+				action.volumePercent,
+			);
+			if (track.volumePercent === volumePercent) {
 				return state;
 			}
 
@@ -389,15 +362,14 @@ export function editorSessionReducer(
 					tracks: {
 						...state.audioMix.tracks,
 						[action.trackId]: {
-							...state.audioMix.tracks[action.trackId],
-							volumePercent: normalizeAudioTrackVolumePercent(
-								action.volumePercent,
-							),
+							...track,
+							volumePercent,
 						},
 					},
 				},
 				export: resetExportReviewAfterEditingDecision(state.export),
 			};
+		}
 		case "output-settings.applied":
 			if (!canChangeEditingDecisions(state)) {
 				return state;
@@ -425,7 +397,7 @@ export function editorSessionReducer(
 				...state,
 				export: {
 					job: {
-						cancellation: action.cancelSupported ? "available" : "unavailable",
+						cancellation: "available",
 						id: action.jobId,
 						progress: {
 							phase: "preparing",
@@ -441,6 +413,15 @@ export function editorSessionReducer(
 				state.export.status !== "running" ||
 				state.export.job.id !== action.jobId ||
 				state.export.job.cancellation === "requested"
+			) {
+				return state;
+			}
+
+			const currentProgress = state.export.job.progress;
+			if (
+				currentProgress.phase === action.progress.phase &&
+				currentProgress.completedRatio === action.progress.completedRatio &&
+				currentProgress.message === action.progress.message
 			) {
 				return state;
 			}
@@ -522,8 +503,7 @@ export function editorSessionReducer(
 			if (
 				state.status !== "ready" ||
 				state.export.status !== "running" ||
-				state.export.job.id !== action.jobId ||
-				state.export.job.cancellation === "unavailable"
+				state.export.job.id !== action.jobId
 			) {
 				return state;
 			}
@@ -540,7 +520,8 @@ export function editorSessionReducer(
 			if (
 				state.status !== "ready" ||
 				state.export.status !== "succeeded" ||
-				state.export.generatedMedia.id !== action.generatedMediaId
+				state.export.generatedMedia.id !== action.generatedMediaId ||
+				state.export.delivered
 			) {
 				return state;
 			}
@@ -579,6 +560,29 @@ export function shouldProtectEditorBeforeUnload(
 	state: EditorSessionState,
 ): boolean {
 	return state.status === "ready";
+}
+
+function updateReadySelection(
+	state: EditorSessionState,
+	computeNextSelection: (ready: ReadySession) => Selection,
+): EditorSessionState {
+	if (!canChangeEditingDecisions(state)) {
+		return state;
+	}
+
+	const selection = computeNextSelection(state);
+	if (
+		selection.startUs === state.selection.startUs &&
+		selection.endUs === state.selection.endUs
+	) {
+		return state;
+	}
+
+	return {
+		...state,
+		export: resetExportReviewAfterEditingDecision(state.export),
+		selection,
+	};
 }
 
 function resetExportReviewAfterEditingDecision(

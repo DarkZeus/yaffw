@@ -325,6 +325,30 @@ describe("Mediabunny scrub frame provider", () => {
 			provider.dispose();
 		}
 	});
+
+	it("skips drawing distant pre-target GOP frames while caching the target window", async () => {
+		mediabunnyMock.sampleStepUs = 10_000;
+		const onFrame = vi.fn();
+		const provider = createProvider(onFrame);
+
+		try {
+			provider.requestFrame(1_500_000);
+			await waitForCondition(() => onFrame.mock.calls.length === 1);
+			await flushMicrotasks();
+
+			expect(onFrame.mock.calls[0]?.[0]).toMatchObject({
+				actualTimestampUs: 1_500_000,
+			});
+			// 151 pre-target frames decoded from keyframe 0, but only the bounded window around 1.5s is drawn/cached.
+			expect(mediabunnyMock.decodedTimestampsUs.length).toBeGreaterThan(150);
+			expect(mediabunnyMock.drawnSamples.length).toBeLessThan(25);
+			expect(mediabunnyMock.sampleCloses).toBe(
+				mediabunnyMock.decodedTimestampsUs.length,
+			);
+		} finally {
+			provider.dispose();
+		}
+	});
 });
 
 function pauseFirstScrubOperation(stage: "packet" | "key packet" | "sample") {

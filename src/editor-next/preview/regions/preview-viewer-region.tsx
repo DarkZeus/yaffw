@@ -1,6 +1,12 @@
 import { Video, VideoPlayer } from "@videojs/react/video";
 import { CircleDot, FileX2, Maximize2 } from "lucide-react";
-import { type ReactEventHandler, type Ref, type RefObject, memo } from "react";
+import {
+	type ReactEventHandler,
+	type Ref,
+	type RefObject,
+	memo,
+	useSyncExternalStore,
+} from "react";
 import { Button } from "@/components/ui/button";
 import type {
 	MediaTimeUs,
@@ -31,7 +37,8 @@ export type PreviewViewerRegionProps = {
 	playbackRate: number;
 	playbackDisabled: boolean;
 	playbackRequested: boolean;
-	playheadUs: MediaTimeUs;
+	getPlayheadUs: () => MediaTimeUs;
+	subscribePlayheadUs: (listener: () => void) => () => void;
 	previewUrl: string;
 	scrubCanvasRef: RefObject<HTMLCanvasElement | null>;
 	scrubFrameVisible: boolean;
@@ -63,7 +70,8 @@ export function PreviewViewerRegion({
 	playbackRate,
 	playbackDisabled,
 	playbackRequested,
-	playheadUs,
+	getPlayheadUs,
+	subscribePlayheadUs,
 	previewUrl,
 	scrubCanvasRef,
 	scrubFrameVisible,
@@ -97,12 +105,10 @@ export function PreviewViewerRegion({
 						</span>
 					</div>
 					<div className="flex shrink-0 items-center gap-2">
-						<span
-							aria-label="Preview playhead time"
-							className="text-[11px] leading-none tabular-nums"
-						>
-							{formatMediaTime(playheadUs)}
-						</span>
+						<PreviewPlayheadTime
+							getPlayheadUs={getPlayheadUs}
+							subscribePlayheadUs={subscribePlayheadUs}
+						/>
 						<WorkbenchAppearance />
 						<Button
 							aria-label="Open fullscreen preview"
@@ -146,7 +152,8 @@ export function PreviewViewerRegion({
 					fullscreenRef={fullscreenRef}
 					playbackDisabled={playbackDisabled}
 					playbackRequested={playbackRequested}
-					playheadUs={playheadUs}
+					getPlayheadUs={getPlayheadUs}
+					subscribePlayheadUs={subscribePlayheadUs}
 					onTogglePlayback={onTogglePlayback}
 					onPlayheadSeekRequested={onPlayheadSeekRequested}
 					scrubCanvasRef={scrubCanvasRef}
@@ -155,6 +162,29 @@ export function PreviewViewerRegion({
 				/>
 			</section>
 		</section>
+	);
+}
+
+function PreviewPlayheadTime({
+	getPlayheadUs,
+	subscribePlayheadUs,
+}: {
+	getPlayheadUs: () => MediaTimeUs;
+	subscribePlayheadUs: (listener: () => void) => () => void;
+}) {
+	const currentPlayheadUs = useSyncExternalStore(
+		subscribePlayheadUs,
+		getPlayheadUs,
+		getPlayheadUs,
+	);
+
+	return (
+		<span
+			aria-label="Preview playhead time"
+			className="text-[11px] leading-none tabular-nums"
+		>
+			{formatMediaTime(currentPlayheadUs)}
+		</span>
 	);
 }
 
@@ -173,7 +203,8 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 	fullscreenRef,
 	playbackDisabled,
 	playbackRequested,
-	playheadUs,
+	getPlayheadUs,
+	subscribePlayheadUs,
 	onTogglePlayback,
 	onPlayheadSeekRequested,
 	scrubCanvasRef,
@@ -194,7 +225,8 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 	fullscreenRef: PreviewViewerRegionProps["fullscreenRef"];
 	playbackDisabled: boolean;
 	playbackRequested: boolean;
-	playheadUs: MediaTimeUs;
+	getPlayheadUs: () => MediaTimeUs;
+	subscribePlayheadUs: (listener: () => void) => () => void;
 	onTogglePlayback: () => void;
 	onPlayheadSeekRequested: (timeUs: MediaTimeUs) => void;
 	scrubCanvasRef: PreviewViewerRegionProps["scrubCanvasRef"];
@@ -223,7 +255,8 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 						onChapterSelected={onChapterSelectionRequested}
 						onSeek={onPlayheadSeekRequested}
 						onTogglePlayback={onTogglePlayback}
-						playheadUs={playheadUs}
+						getPlayheadUs={getPlayheadUs}
+						subscribePlayheadUs={subscribePlayheadUs}
 					>
 						<PreviewVideo
 							aria-label={`Preview for ${asset.label}`}

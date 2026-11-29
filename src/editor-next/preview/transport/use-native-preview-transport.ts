@@ -98,6 +98,7 @@ export function useNativePreviewTransport({
 	const hasScrubTarget = scrubPreview?.hasTarget;
 	const onNativeSeekRequested = scrubPreview?.onNativeSeekRequested;
 	const playheadRef = useRef<MediaTimeUs>(0);
+	const playheadListenersRef = useRef(new Set<() => void>());
 	const playbackRateRef = useRef(1);
 	const playbackRef = useRef<PreviewPlayback>(PAUSED_PLAYBACK);
 	const [playbackPhase, setPlaybackPhase] =
@@ -128,12 +129,26 @@ export function useNativePreviewTransport({
 	const [selectionLoop] = useState(() => createSelectionLoop(selection));
 	const [muted, setMuted] = useState(false);
 	const [playbackRate, setPlaybackRate] = useState(1);
-	const [playheadUs, setPlayheadUsState] = useState<MediaTimeUs>(0);
 	const [selectionLoopEnabled, setSelectionLoopEnabled] = useState(false);
 	const [volume, setVolume] = useState(1);
 
 	const getPlaybackRate = useCallback(() => playbackRateRef.current, []);
 	const getPlayheadUs = useCallback(() => playheadRef.current, []);
+	const getCommittedPlayheadUs = useCallback(
+		() => playheadStateRef.current,
+		[],
+	);
+	const subscribePlayheadUs = useCallback((listener: () => void) => {
+		playheadListenersRef.current.add(listener);
+		return () => {
+			playheadListenersRef.current.delete(listener);
+		};
+	}, []);
+	const notifyPlayheadListeners = useCallback(() => {
+		for (const listener of playheadListenersRef.current) {
+			listener();
+		}
+	}, []);
 	const audioMasterClockActive = previewClockMode === "audio-master";
 	const nativeVideoClockActive = previewClockMode === "native-video";
 
@@ -142,6 +157,7 @@ export function useNativePreviewTransport({
 			return;
 		}
 
+		const hadCommittedPlayhead = playheadStateRef.current !== 0;
 		playheadRef.current = 0;
 		playheadStateRef.current = 0;
 		playheadStateCommitTimestampRef.current = null;
@@ -151,7 +167,9 @@ export function useNativePreviewTransport({
 		setPlayback(PAUSED_PLAYBACK);
 		previewScrubActiveRef.current = false;
 		selectionLoop.setEnabled(false, 0);
-		setPlayheadUsState(0);
+		if (hadCommittedPlayhead) {
+			notifyPlayheadListeners();
+		}
 		setSelectionLoopEnabled(false);
 		const video = videoRef.current;
 		return () => {
@@ -160,7 +178,7 @@ export function useNativePreviewTransport({
 			videoBufferingRef.current = null;
 			pauseVideo(video);
 		};
-	}, [source, selectionLoop, setPlayback, videoRef]);
+	}, [notifyPlayheadListeners, source, selectionLoop, setPlayback, videoRef]);
 
 	const commitPlayheadState = useCallback(
 		(nextPlayheadUs: MediaTimeUs, options: PlayheadCommitOptions) => {
@@ -178,16 +196,15 @@ export function useNativePreviewTransport({
 				return;
 			}
 
+			const changed = previousCommittedPlayheadUs !== nextPlayheadUs;
 			playheadStateRef.current = nextPlayheadUs;
 			playheadStateCommitTimestampRef.current =
 				options.kind === "throttled" ? options.timestampMs : browserNowMs();
-			setPlayheadUsState((currentPlayheadUs) =>
-				currentPlayheadUs === nextPlayheadUs
-					? currentPlayheadUs
-					: nextPlayheadUs,
-			);
+			if (changed) {
+				notifyPlayheadListeners();
+			}
 		},
-		[],
+		[notifyPlayheadListeners],
 	);
 
 	const setPlayheadUs = useCallback(
@@ -605,9 +622,7 @@ export function useNativePreviewTransport({
 			if (video.playbackRate !== playbackRateRef.current) {
 				video.playbackRate = playbackRateRef.current;
 			}
-			const followerTimeUs = secondsToMicroseconds(
-				engine.getPresentationTime(),
-			);
+			const followerTimeUs = secondsToMicroseconds(engine.getCurrentTime());
 			onNativeSeekRequested?.(followerTimeUs);
 			if (setVideoFollowerTime(video, followerTimeUs)) {
 				pendingVideoFollowerSeekSecondsRef.current = followerTimeUs / 1_000_000;
@@ -636,7 +651,7 @@ export function useNativePreviewTransport({
 						pausePlayback();
 						return;
 					}
-					const liveTimeSeconds = engine.getPresentationTime();
+					const liveTimeSeconds = engine.getCurrentTime();
 					const resyncCheck = canResyncToRef.current;
 					const hardResyncThresholdSeconds =
 						previewAvHardResyncThresholdSeconds(frameDurationUsRef.current);
@@ -808,13 +823,9 @@ export function useNativePreviewTransport({
 				return;
 			}
 
-			// Presentation drives both visual consumers. Rendering still owns source
-			// clipping, loop entry/wrap and media end, so output delay cannot stop PCM early.
 			const transportTimeSeconds =
-				engine?.getPresentationTime() ?? video.currentTime;
-			const renderingPlayheadUs = secondsToMicroseconds(
-				engine?.getCurrentTime() ?? video.currentTime,
-			);
+				engine?.getCurrentTime() ?? video.currentTime;
+			const renderingPlayheadUs = secondsToMicroseconds(transportTimeSeconds);
 			if (renderingPlaybackActive && wrapSelectionLoopAt(renderingPlayheadUs))
 				return;
 
@@ -832,7 +843,7 @@ export function useNativePreviewTransport({
 			}
 			if (scrubOwnsPlayhead || videoBufferingRef.current) return;
 
-			const nativePlayheadUs = secondsToMicroseconds(transportTimeSeconds);
+			const nativePlayheadUs = renderingPlayheadUs;
 			const hardResyncThresholdSeconds =
 				previewAvHardResyncThresholdSeconds(frameDurationUs);
 			const drift = transportTimeSeconds - video.currentTime;
@@ -883,7 +894,7 @@ export function useNativePreviewTransport({
 					hardResyncThresholdSeconds,
 					pendingSeekSeconds: pendingVideoFollowerSeekSecondsRef.current,
 					transportTimeSeconds,
-					videoSeeking: videoFollowerIsSeeking(video),
+					videoSeeking: video.seeking === true,
 				})
 			) {
 				video.currentTime = transportTimeSeconds;
@@ -1126,6 +1137,7 @@ export function useNativePreviewTransport({
 	]);
 
 	return {
+		getCommittedPlayheadUs,
 		getPlaybackRate,
 		getPlayheadUs,
 		handleEnded,
@@ -1140,7 +1152,6 @@ export function useNativePreviewTransport({
 		muted,
 		playbackRate,
 		previewClockMode,
-		playheadUs,
 		previewScrubToUs,
 		seekByUs,
 		seekToUs,
@@ -1149,6 +1160,7 @@ export function useNativePreviewTransport({
 		setPreviewPlaybackRate,
 		setPreviewVolume,
 		stepFrame,
+		subscribePlayheadUs,
 		syncPlayheadWithNativeVideo,
 		toggleMuted,
 		togglePlayback,
@@ -1214,15 +1226,6 @@ function shouldDeferVideoFollowerResyncForPendingSeek({
 		pendingSeekSeconds !== null &&
 		Math.abs(transportTimeSeconds - pendingSeekSeconds) <=
 			hardResyncThresholdSeconds
-	);
-}
-
-function videoFollowerIsSeeking(video: unknown) {
-	return (
-		typeof video === "object" &&
-		video !== null &&
-		"seeking" in video &&
-		(video as { seeking?: unknown }).seeking === true
 	);
 }
 

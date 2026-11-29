@@ -8,12 +8,13 @@ import type { MediaTimeUs } from "@/editor-core/model";
 import { browserNowMs } from "@/lib/browser-animation-frame";
 import { errorMessage } from "@/lib/error-message";
 import { createMediaSourceFailureBoundary } from "../../media-work/scopes/media-source-failure-boundary";
-import { type ScrubCanvas, createScrubCanvas } from "./scrub-canvas";
+import type { ScrubCanvas } from "./scrub-canvas";
 import { createScrubFrameCache } from "./scrub-frame-cache";
 
 const DEFAULT_MAX_OUTPUT_DIMENSION_PX = 1280;
 const EXACT_SETTLE_DELAY_MS = 120;
-const EXACT_PREFETCH_SAMPLE_COUNT = 24;
+const EXACT_PRE_TARGET_CACHE_WINDOW_US = 100_000;
+const EXACT_PREFETCH_SAMPLE_COUNT = 8;
 
 export type ScrubFrame = {
 	actualTimestampUs: MediaTimeUs;
@@ -68,11 +69,6 @@ export function createMediabunnyScrubFrameProvider({
 		displayHeight,
 		displayWidth,
 	});
-	const scratchCanvas = createScrubCanvas(dimensions.width, dimensions.height);
-	const scratchContext = scratchCanvas.getContext("2d") as
-		| CanvasRenderingContext2D
-		| OffscreenCanvasRenderingContext2D
-		| null;
 	// One forward sample iterator is the scrub session decoder: requests within
 	// the same GOP keep pulling from it, and a GOP jump or reversal reseeds it.
 	let activeKeySequenceNumber: number | null = null;
@@ -92,17 +88,22 @@ export function createMediabunnyScrubFrameProvider({
 		}
 	}
 
-	function cacheDecodedSample(sample: VideoSample) {
+	function cacheDecodedSample(sample: VideoSample, shouldCache: boolean) {
 		try {
-			if (!scratchContext || disposed) {
+			lastDecodedTimestampUs = sample.microsecondTimestamp;
+			if (!shouldCache || disposed) {
 				return;
 			}
 
-			scratchContext.clearRect(0, 0, dimensions.width, dimensions.height);
-			// The sample carries the track's rotation and flip metadata.
-			sample.drawWithFit(scratchContext, { fit: "fill" });
-			decodedFrames.set(sample.microsecondTimestamp, scratchCanvas);
-			lastDecodedTimestampUs = sample.microsecondTimestamp;
+			decodedFrames.setDrawn(
+				sample.microsecondTimestamp,
+				dimensions.width,
+				dimensions.height,
+				(context) => {
+					// The sample carries the track's rotation and flip metadata.
+					sample.drawWithFit(context, { fit: "fill" });
+				},
+			);
 		} finally {
 			sample.close();
 		}
@@ -193,6 +194,8 @@ export function createMediabunnyScrubFrameProvider({
 			await seedAtKeyPacket(keyPacket);
 		}
 
+		const cacheWindowStartUs =
+			actualTimestampUs - EXACT_PRE_TARGET_CACHE_WINDOW_US;
 		let emitted = false;
 		let samplesAfterTarget = 0;
 		while (
@@ -207,7 +210,9 @@ export function createMediabunnyScrubFrameProvider({
 				break;
 			}
 			const timestampUs = next.value.microsecondTimestamp;
-			cacheDecodedSample(next.value);
+			const shouldCache =
+				timestampUs >= cacheWindowStartUs || timestampUs === actualTimestampUs;
+			cacheDecodedSample(next.value, shouldCache);
 			if (timestampUs >= actualTimestampUs) {
 				samplesAfterTarget += 1;
 			}
@@ -227,9 +232,6 @@ export function createMediabunnyScrubFrameProvider({
 		} = await import("mediabunny");
 		if (disposed) {
 			return;
-		}
-		if (!scratchContext) {
-			throw new Error("Unable to create the scrub preview canvas context.");
 		}
 
 		const mediaInput = new Input({
@@ -299,8 +301,6 @@ export function createMediabunnyScrubFrameProvider({
 			clearSettleTimer();
 			requestSource.close();
 			decodedFrames.clear();
-			scratchCanvas.width = 0;
-			scratchCanvas.height = 0;
 			input?.dispose();
 			input = null;
 		},
@@ -334,7 +334,7 @@ export function createMediabunnyScrubFrameProvider({
 	};
 }
 
-export function resolveScrubFrameDimensions({
+function resolveScrubFrameDimensions({
 	displayHeight,
 	displayWidth,
 	maxOutputDimensionPx = DEFAULT_MAX_OUTPUT_DIMENSION_PX,

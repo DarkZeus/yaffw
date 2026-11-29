@@ -51,13 +51,6 @@ export function createPreviewAudioWindowController(
 		audioContext,
 		contextAvailabilityChanged,
 	);
-	const metrics = {
-		generationsOpened: 0,
-		generationsCancelled: 0,
-		stalePullResults: 0,
-		trackRetries: 0,
-		cleanupCount: 0,
-	};
 	function notify() {
 		for (const listener of listeners) listener();
 	}
@@ -163,7 +156,6 @@ export function createPreviewAudioWindowController(
 	}
 	function cancel(owned: OwnedGeneration) {
 		owned.abort.abort();
-		metrics.generationsCancelled++;
 		void owned.generation.cancel().catch(() => {});
 	}
 	function invalidate() {
@@ -186,7 +178,6 @@ export function createPreviewAudioWindowController(
 		states: readonly MediaWindowTrackState[],
 	) {
 		if (!current(owned)) {
-			metrics.stalePullResults++;
 			return;
 		}
 		const filtered = states.filter(
@@ -244,7 +235,6 @@ export function createPreviewAudioWindowController(
 			startSeconds,
 			...(trackId ? { trackIds: [trackId], retryTrackIds: [trackId] } : {}),
 		});
-		metrics.generationsOpened++;
 		return {
 			generation,
 			abort,
@@ -260,8 +250,12 @@ export function createPreviewAudioWindowController(
 		const next = engine.tick();
 		if (!next.needsLookahead || !active) return;
 		// Each generation owns its own in-flight pull, including track retries.
-		for (const owned of [active, ...retries.values()])
-			void pull(owned, next.throughSeconds);
+		void pull(active, next.throughSeconds);
+		if (retries.size > 0) {
+			for (const owned of retries.values()) {
+				void pull(owned, next.throughSeconds);
+			}
+		}
 	}
 	function prime(owned: OwnedGeneration, startSeconds: number) {
 		if (startSeconds < provider.durationSeconds) {
@@ -365,11 +359,6 @@ export function createPreviewAudioWindowController(
 				listeners.delete(listener);
 			};
 		},
-		getMetrics: () => ({
-			...metrics,
-			activeTimers: timer === null ? 0 : 1,
-			engine: engine.getMetrics(),
-		}),
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
@@ -381,7 +370,6 @@ export function createPreviewAudioWindowController(
 			listeners.clear();
 			playbackState = "closed";
 			void engine.destroy();
-			metrics.cleanupCount++;
 		},
 		pause,
 		async play(videoReady?: Promise<void>) {
@@ -434,7 +422,6 @@ export function createPreviewAudioWindowController(
 			const start = engine.getCurrentTime();
 			const owned = open(start, trackId);
 			retries.set(trackId, owned);
-			metrics.trackRetries++;
 			notify();
 			if (current(owned)) await prime(owned, start);
 		},

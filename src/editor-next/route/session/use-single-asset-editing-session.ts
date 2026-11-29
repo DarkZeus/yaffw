@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { planDefaultExportCapability } from "@/editor-core/export-capability";
 import { createEditorId } from "@/editor-core/identity";
 import {
@@ -104,7 +104,7 @@ export function useSingleAssetEditingSession({
 	confirmCloseFile = defaultConfirmCloseFile,
 	createAssetId,
 	createDraftId,
-	createExportJobId = () => createEditorId("export"),
+	createExportJobId = defaultCreateExportJobId,
 	createGeneratedMediaId,
 	defaultExportRunner = browserDefaultExportRunner,
 	deliverGeneratedMedia = deliverBrowserGeneratedMedia,
@@ -117,6 +117,28 @@ export function useSingleAssetEditingSession({
 		session: createInitialEditorSession(runtime),
 	}));
 	const viewRef = useRef(view);
+	const optionsRef = useRef({
+		confirmCloseFile,
+		createAssetId,
+		createDraftId,
+		createExportJobId,
+		createGeneratedMediaId,
+		defaultExportRunner,
+		deliverGeneratedMedia,
+		inspectLocalAsset,
+		now,
+	});
+	optionsRef.current = {
+		confirmCloseFile,
+		createAssetId,
+		createDraftId,
+		createExportJobId,
+		createGeneratedMediaId,
+		defaultExportRunner,
+		deliverGeneratedMedia,
+		inspectLocalAsset,
+		now,
+	};
 	const [previewScopes] = useState(
 		createActiveMediaAssetCleanupScopeController,
 	);
@@ -157,333 +179,350 @@ export function useSingleAssetEditingSession({
 		};
 	}, [previewScopes]);
 
-	function dispatch(
-		action: EditorSessionAction,
-		resources: {
-			artifact?: GeneratedMediaArtifact;
-			preview?: ReadyMediaPreview;
-		} = {},
-	) {
-		const current = viewRef.current;
-		const next = editorSessionReducer(current.session, action);
-		if (next === current.session) {
-			resources.preview?.cleanupScope.dispose();
-			return;
-		}
-
-		// Publish browser resources with the exact asset and result the reducer accepted.
-		const candidate = resources.preview ?? current.preview;
-		const preview =
-			next.status === "ready" && candidate?.asset === next.asset
-				? candidate
-				: null;
-		const artifact = resources.artifact ?? generatedMediaArtifactRef.current;
-		generatedMediaArtifactRef.current =
-			next.status === "ready" &&
-			next.export.status === "succeeded" &&
-			artifact?.generatedMedia === next.export.generatedMedia
-				? artifact
-				: null;
-		const nextView = { preview, session: next };
-		viewRef.current = nextView;
-		setView(nextView);
-		if (current.preview !== preview) current.preview?.cleanupScope.dispose();
-	}
-
-	async function importLocalFile(file: File): Promise<void> {
-		const { session } = viewRef.current;
-		if (!session.importEnabled && session.status !== "loading") return;
-
-		const draft = createLocalMediaAssetDraft(
-			file,
-			createDraftId ? { createDraftId } : undefined,
-		);
-		const request = { controller: new AbortController(), draft };
-		const previous = activeImportRef.current;
-		activeImportRef.current = request;
-		dispatch({ draft, type: "import.started" });
-		previous?.controller.abort();
-
-		try {
-			const result = await analyzeLocalMediaAssetDraft(request.draft, {
-				createAssetId,
-				inspect: inspectLocalAsset,
-				signal: request.controller.signal,
-			});
-
-			if (activeImportRef.current !== request) return;
-
-			if (result.status === "ready") {
-				dispatch(
-					{
-						asset: result.asset,
-						draftId: draft.id,
-						selection: result.selection,
-						type: "asset.ready",
-					},
-					{
-						preview: {
-							asset: result.asset,
-							cleanupScope: previewScopes.replaceCurrentScope(result.asset.id),
-							source: file,
-						},
-					},
-				);
+	const commands = useMemo<SingleAssetEditingSessionCommands>(() => {
+		function dispatch(
+			action: EditorSessionAction,
+			resources: {
+				artifact?: GeneratedMediaArtifact;
+				preview?: ReadyMediaPreview;
+			} = {},
+		) {
+			const current = viewRef.current;
+			const next = editorSessionReducer(current.session, action);
+			if (next === current.session) {
+				resources.preview?.cleanupScope.dispose();
 				return;
 			}
 
-			dispatch({ ...result.failure, draftId: draft.id, type: "import.failed" });
-		} finally {
-			if (activeImportRef.current === request) activeImportRef.current = null;
-		}
-	}
-
-	async function startDefaultExport(): Promise<void> {
-		const { session: current, preview } = viewRef.current;
-		if (
-			!preview ||
-			current.status !== "ready" ||
-			current.export.status === "running"
-		)
-			return;
-
-		const review = planDefaultExportCapability({
-			asset: current.asset,
-			output: resolveOutputPlan({
-				asset: current.asset,
-				audioMix: current.audioMix,
-				outputSettings: current.outputSettings,
-				support: MEDIABUNNY_OUTPUT_SUPPORT,
-			}),
-			outputSettings: current.outputSettings,
-			runtime: current.runtime,
-			selection: current.selection,
-		});
-
-		if (!review.supported) {
-			return;
+			// Publish browser resources with the exact asset and result the reducer accepted.
+			const candidate = resources.preview ?? current.preview;
+			const preview =
+				next.status === "ready" && candidate?.asset === next.asset
+					? candidate
+					: null;
+			const artifact = resources.artifact ?? generatedMediaArtifactRef.current;
+			generatedMediaArtifactRef.current =
+				next.status === "ready" &&
+				next.export.status === "succeeded" &&
+				artifact?.generatedMedia === next.export.generatedMedia
+					? artifact
+					: null;
+			const nextView = { preview, session: next };
+			viewRef.current = nextView;
+			setView(nextView);
+			if (current.preview !== preview) current.preview?.cleanupScope.dispose();
 		}
 
-		const jobId = createExportJobId();
-		const abortController = new AbortController();
-		activeExportAbortControllerRef.current = abortController;
+		async function importLocalFile(file: File): Promise<void> {
+			const { session } = viewRef.current;
+			if (!session.importEnabled && session.status !== "loading") return;
 
-		dispatch({
-			cancelSupported: defaultExportRunner.cancelSupported,
-			jobId,
-			review,
-			type: "export.started",
-		});
-
-		try {
-			const result = await defaultExportRunner.run({
-				audioMix: current.audioMix,
-				onProgress: (progress) => {
-					if (
-						activeExportAbortControllerRef.current !== abortController ||
-						abortController.signal.aborted
-					)
-						return;
-					dispatch({
-						jobId,
-						progress,
-						type: "export.progressed",
-					});
-				},
-				resolvedOutput: review.resolvedOutput,
-				selection: current.selection,
-				signal: abortController.signal,
-				source: preview.source,
-			});
-
-			if (activeExportAbortControllerRef.current !== abortController) return;
-			if (abortController.signal.aborted) {
-				dispatch({
-					jobId,
-					type: "export.cancelled",
-				});
-				return;
-			}
-
-			const generatedMedia = createGeneratedMediaMetadata({
-				asset: current.asset,
-				blob: result.blob,
-				fileName: result.fileName,
-				generatedMediaId: createGeneratedMediaId?.(),
-				now,
-				outputSettings: current.outputSettings,
-				resolvedOutput: review.resolvedOutput,
-				selection: current.selection,
-			});
-
-			dispatch(
-				{ generatedMedia, jobId, type: "export.succeeded" },
-				{ artifact: { blob: result.blob, generatedMedia } },
+			const {
+				createAssetId: makeAssetId,
+				createDraftId: makeDraftId,
+				inspectLocalAsset: inspect,
+			} = optionsRef.current;
+			const draft = createLocalMediaAssetDraft(
+				file,
+				makeDraftId ? { createDraftId: makeDraftId } : undefined,
 			);
-		} catch (error) {
-			if (activeExportAbortControllerRef.current !== abortController) return;
-			if (
-				abortController.signal.aborted ||
-				(defaultExportRunner.cancelSupported &&
-					isDefaultExportCancelledError(error))
-			) {
-				dispatch({
-					jobId,
-					type: "export.cancelled",
+			const request = { controller: new AbortController(), draft };
+			const previous = activeImportRef.current;
+			activeImportRef.current = request;
+			dispatch({ draft, type: "import.started" });
+			previous?.controller.abort();
+
+			try {
+				const result = await analyzeLocalMediaAssetDraft(request.draft, {
+					createAssetId: makeAssetId,
+					inspect,
+					signal: request.controller.signal,
 				});
+
+				if (activeImportRef.current !== request) return;
+
+				if (result.status === "ready") {
+					dispatch(
+						{
+							asset: result.asset,
+							draftId: draft.id,
+							selection: result.selection,
+							type: "asset.ready",
+						},
+						{
+							preview: {
+								asset: result.asset,
+								cleanupScope: previewScopes.replaceCurrentScope(
+									result.asset.id,
+								),
+								source: file,
+							},
+						},
+					);
+					return;
+				}
+
+				dispatch({
+					...result.failure,
+					draftId: draft.id,
+					type: "import.failed",
+				});
+			} finally {
+				if (activeImportRef.current === request) activeImportRef.current = null;
+			}
+		}
+
+		async function startDefaultExport(): Promise<void> {
+			const { session: current, preview } = viewRef.current;
+			if (
+				!preview ||
+				current.status !== "ready" ||
+				current.export.status === "running"
+			)
+				return;
+
+			const review = planDefaultExportCapability({
+				asset: current.asset,
+				output: resolveOutputPlan({
+					asset: current.asset,
+					audioMix: current.audioMix,
+					outputSettings: current.outputSettings,
+					support: MEDIABUNNY_OUTPUT_SUPPORT,
+				}),
+				outputSettings: current.outputSettings,
+				runtime: current.runtime,
+				selection: current.selection,
+			});
+
+			if (!review.supported) {
 				return;
 			}
+
+			const {
+				createExportJobId: makeExportJobId,
+				createGeneratedMediaId: makeGeneratedMediaId,
+				defaultExportRunner: exportRunner,
+				now: readNow,
+			} = optionsRef.current;
+			const jobId = makeExportJobId();
+			const abortController = new AbortController();
+			activeExportAbortControllerRef.current = abortController;
 
 			dispatch({
 				jobId,
-				message: "Default export failed.",
-				technicalDetails: errorMessage(error),
-				type: "export.failed",
+				review,
+				type: "export.started",
 			});
-		} finally {
-			if (activeExportAbortControllerRef.current === abortController) {
-				activeExportAbortControllerRef.current = null;
+
+			try {
+				const result = await exportRunner.run({
+					audioMix: current.audioMix,
+					onProgress: (progress) => {
+						if (
+							activeExportAbortControllerRef.current !== abortController ||
+							abortController.signal.aborted
+						)
+							return;
+						dispatch({
+							jobId,
+							progress,
+							type: "export.progressed",
+						});
+					},
+					resolvedOutput: review.resolvedOutput,
+					selection: current.selection,
+					signal: abortController.signal,
+					source: preview.source,
+				});
+
+				if (activeExportAbortControllerRef.current !== abortController) return;
+				if (abortController.signal.aborted) {
+					dispatch({
+						jobId,
+						type: "export.cancelled",
+					});
+					return;
+				}
+
+				const generatedMedia = createGeneratedMediaMetadata({
+					asset: current.asset,
+					blob: result.blob,
+					fileName: result.fileName,
+					generatedMediaId: makeGeneratedMediaId?.(),
+					now: readNow,
+					outputSettings: current.outputSettings,
+					resolvedOutput: review.resolvedOutput,
+					selection: current.selection,
+				});
+
+				dispatch(
+					{ generatedMedia, jobId, type: "export.succeeded" },
+					{ artifact: { blob: result.blob, generatedMedia } },
+				);
+			} catch (error) {
+				if (activeExportAbortControllerRef.current !== abortController) return;
+				if (
+					abortController.signal.aborted ||
+					isDefaultExportCancelledError(error)
+				) {
+					dispatch({
+						jobId,
+						type: "export.cancelled",
+					});
+					return;
+				}
+
+				dispatch({
+					jobId,
+					message: "Default export failed.",
+					technicalDetails: errorMessage(error),
+					type: "export.failed",
+				});
+			} finally {
+				if (activeExportAbortControllerRef.current === abortController) {
+					activeExportAbortControllerRef.current = null;
+				}
 			}
 		}
-	}
 
-	function cancelDefaultExport() {
-		const current = viewRef.current.session;
-		const controller = activeExportAbortControllerRef.current;
-		if (
-			!controller ||
-			current.status !== "ready" ||
-			current.export.status !== "running" ||
-			current.export.job.cancellation !== "available"
-		)
-			return;
+		function cancelDefaultExport() {
+			const current = viewRef.current.session;
+			const controller = activeExportAbortControllerRef.current;
+			if (
+				!controller ||
+				current.status !== "ready" ||
+				current.export.status !== "running" ||
+				current.export.job.cancellation !== "available"
+			)
+				return;
 
-		dispatch({
-			jobId: current.export.job.id,
-			type: "export.cancellation-requested",
-		});
-		controller.abort();
-	}
-
-	function downloadGeneratedMedia(generatedMedia: GeneratedMedia) {
-		const artifact = generatedMediaArtifactRef.current;
-		if (artifact?.generatedMedia !== generatedMedia) return false;
-
-		try {
-			if (!deliverGeneratedMedia(artifact)) return false;
-		} catch {
-			return false;
+			dispatch({
+				jobId: current.export.job.id,
+				type: "export.cancellation-requested",
+			});
+			controller.abort();
 		}
 
-		if (generatedMediaArtifactRef.current === artifact) {
+		function downloadGeneratedMedia(generatedMedia: GeneratedMedia) {
+			const artifact = generatedMediaArtifactRef.current;
+			if (artifact?.generatedMedia !== generatedMedia) return false;
+
+			try {
+				if (!optionsRef.current.deliverGeneratedMedia(artifact)) return false;
+			} catch {
+				return false;
+			}
+
+			if (generatedMediaArtifactRef.current === artifact) {
+				dispatch({
+					generatedMediaId: generatedMedia.id,
+					type: "generated-media.delivered",
+				});
+			}
+			return true;
+		}
+
+		function requestCloseFile() {
+			const current = viewRef.current;
+			if (
+				!canCloseEditorSession(current.session) ||
+				!optionsRef.current.confirmCloseFile(closeFileConfirmationMessage)
+			)
+				return;
+
+			const latest = viewRef.current;
+			if (
+				latest.preview !== current.preview ||
+				!canCloseEditorSession(latest.session)
+			)
+				return;
+			setLocalFileInputKey((currentKey) => currentKey + 1);
+			dispatch({ type: "session.closed" });
+		}
+
+		function setSelectionStartFromPlayhead(playheadUs: number) {
 			dispatch({
-				generatedMediaId: generatedMedia.id,
-				type: "generated-media.delivered",
+				playheadUs,
+				type: "selection.start.setFromPlayhead",
 			});
 		}
-		return true;
-	}
 
-	function requestCloseFile() {
-		const current = viewRef.current;
-		if (
-			!canCloseEditorSession(current.session) ||
-			!confirmCloseFile(closeFileConfirmationMessage)
-		)
-			return;
-
-		const latest = viewRef.current;
-		if (
-			latest.preview !== current.preview ||
-			!canCloseEditorSession(latest.session)
-		)
-			return;
-		setLocalFileInputKey((currentKey) => currentKey + 1);
-		dispatch({ type: "session.closed" });
-	}
-
-	function setSelectionStartFromPlayhead(playheadUs: number) {
-		dispatch({
-			playheadUs,
-			type: "selection.start.setFromPlayhead",
-		});
-	}
-
-	function setSelectionEndFromPlayhead(playheadUs: number) {
-		dispatch({
-			playheadUs,
-			type: "selection.end.setFromPlayhead",
-		});
-	}
-
-	function moveSelectionRange(deltaUs: number) {
-		dispatch({
-			deltaUs,
-			type: "selection.range.moved",
-		});
-	}
-
-	function setSelectionRange(selection: Selection) {
-		dispatch({
-			selection,
-			type: "selection.replaced",
-		});
-	}
-
-	function resetSelection() {
-		dispatch({
-			type: "selection.reset",
-		});
-	}
-
-	function setAudioTrackIncluded(trackId: string, include: boolean) {
-		dispatch({
-			include,
-			trackId,
-			type: "audio.track.include.set",
-		});
-	}
-
-	function setAudioTrackChannelMode(
-		trackId: string,
-		channelMode: AudioTrackChannelMode,
-	) {
-		dispatch({
-			channelMode,
-			trackId,
-			type: "audio.track.channelMode.set",
-		});
-	}
-
-	function setAudioTrackVolumePercent(trackId: string, volumePercent: number) {
-		dispatch({
-			trackId,
-			type: "audio.track.volume.set",
-			volumePercent,
-		});
-	}
-
-	function applyOutputSettings(outputSettings: OutputSettings) {
-		const current = viewRef.current.session;
-		if (!canChangeEditingDecisions(current)) return false;
-
-		const plan = resolveOutputPlan({
-			asset: current.asset,
-			audioMix: current.audioMix,
-			outputSettings,
-			support: MEDIABUNNY_OUTPUT_SUPPORT,
-		});
-		if (plan.kind === "invalid") return false;
-
-		if (!areOutputSettingsEqual(current.outputSettings, outputSettings)) {
-			dispatch({ outputSettings, type: "output-settings.applied" });
+		function setSelectionEndFromPlayhead(playheadUs: number) {
+			dispatch({
+				playheadUs,
+				type: "selection.end.setFromPlayhead",
+			});
 		}
-		return true;
-	}
 
-	return {
-		...view,
-		commands: {
+		function moveSelectionRange(deltaUs: number) {
+			dispatch({
+				deltaUs,
+				type: "selection.range.moved",
+			});
+		}
+
+		function setSelectionRange(selection: Selection) {
+			dispatch({
+				selection,
+				type: "selection.replaced",
+			});
+		}
+
+		function resetSelection() {
+			dispatch({
+				type: "selection.reset",
+			});
+		}
+
+		function setAudioTrackIncluded(trackId: string, include: boolean) {
+			dispatch({
+				include,
+				trackId,
+				type: "audio.track.include.set",
+			});
+		}
+
+		function setAudioTrackChannelMode(
+			trackId: string,
+			channelMode: AudioTrackChannelMode,
+		) {
+			dispatch({
+				channelMode,
+				trackId,
+				type: "audio.track.channelMode.set",
+			});
+		}
+
+		function setAudioTrackVolumePercent(
+			trackId: string,
+			volumePercent: number,
+		) {
+			dispatch({
+				trackId,
+				type: "audio.track.volume.set",
+				volumePercent,
+			});
+		}
+
+		function applyOutputSettings(outputSettings: OutputSettings) {
+			const current = viewRef.current.session;
+			if (!canChangeEditingDecisions(current)) return false;
+
+			const plan = resolveOutputPlan({
+				asset: current.asset,
+				audioMix: current.audioMix,
+				outputSettings,
+				support: MEDIABUNNY_OUTPUT_SUPPORT,
+			});
+			if (plan.kind === "invalid") return false;
+
+			if (!areOutputSettingsEqual(current.outputSettings, outputSettings)) {
+				dispatch({ outputSettings, type: "output-settings.applied" });
+			}
+			return true;
+		}
+
+		return {
 			applyOutputSettings,
 			cancelDefaultExport,
 			downloadGeneratedMedia,
@@ -498,9 +537,18 @@ export function useSingleAssetEditingSession({
 			setSelectionRange,
 			setSelectionStartFromPlayhead,
 			startDefaultExport,
-		},
+		};
+	}, [previewScopes]);
+
+	return {
+		...view,
+		commands,
 		localFileInputKey,
 	};
+}
+
+function defaultCreateExportJobId(): string {
+	return createEditorId("export");
 }
 
 function defaultConfirmCloseFile(message: string): boolean {

@@ -40,7 +40,7 @@ afterEach(() => {
 });
 
 describe("editor-next export recovery", () => {
-	it("handles failure from an uncancellable runner and starts a fresh job after editing", async () => {
+	it("handles export failure and starts a fresh job after editing", async () => {
 		const first = deferredExport();
 		const second = deferredExport();
 		const exportRun = vi
@@ -54,7 +54,6 @@ describe("editor-next export recovery", () => {
 				createDraftId={() => "draft-export-failure"}
 				createExportJobId={() => "export-failure"}
 				defaultExportRunner={{
-					cancelSupported: false,
 					run: exportRun,
 				}}
 				initialRuntime={supportedRuntime}
@@ -73,12 +72,9 @@ describe("editor-next export recovery", () => {
 		openExportTab();
 		fireEvent.click(screen.getByRole("button", { name: "Start export" }));
 		const firstRequest = exportRun.mock.calls[0][0];
-		expect(screen.queryByRole("button", { name: "Cancel export" })).toBeNull();
-		expect(screen.getByText("Cancellation unavailable")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Cancel export" })).toBeTruthy();
 		await act(async () => {
-			first.reject(
-				new DOMException("Encoder rejected the source video.", "AbortError"),
-			);
+			first.reject(new Error("Encoder rejected the source video."));
 		});
 		expect(screen.getByText("Default export failed.")).toBeTruthy();
 		expect(firstRequest.signal.aborted).toBe(false);
@@ -135,7 +131,7 @@ describe("editor-next export recovery", () => {
 				createAssetId={() => "asset-export-cancelled"}
 				createDraftId={() => "draft-export-cancelled"}
 				createExportJobId={() => "same-job-id"}
-				defaultExportRunner={{ cancelSupported: true, run: exportRun }}
+				defaultExportRunner={{ run: exportRun }}
 				initialRuntime={supportedRuntime}
 				inspectLocalAsset={async () => supportedInspection}
 			/>,

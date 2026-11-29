@@ -4,7 +4,6 @@
 		"src/**/*.tsx",
 		"prototypes/nle/**/*.ts",
 		"prototypes/nle/**/*.tsx",
-		"verification/**/*.ts",
 		"vite.config.ts"
 	],
 	"compilerOptions": {

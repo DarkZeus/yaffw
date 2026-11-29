@@ -29,7 +29,7 @@ export {
 const MAX_VIDEO_STRIP_CACHE_ENTRIES_PER_SOURCE = 240;
 const VIDEO_STRIP_OVERSCAN_VIEWPORTS = 1;
 const VIDEO_STRIP_TARGET_THUMBNAIL_WIDTH_PX = 128;
-export const MAX_VIDEO_STRIP_WINDOW_THUMBNAIL_COUNT = 72;
+const MAX_VIDEO_STRIP_WINDOW_THUMBNAIL_COUNT = 72;
 
 export type VideoStripThumbnailWindow = {
 	assetDurationUs: MediaTimeUs;
@@ -59,14 +59,30 @@ export async function loadBrowserVideoStripThumbnails(
 	const cachedFrames = readCachedVideoStripThumbnailFrames(request);
 	const requestedFrameCount = request.timestampsUs.length;
 
-	for (const cachedFrame of cachedFrames.frames) {
-		request.onFrame?.({
-			frame: cachedFrame,
-			thumbnailCount: requestedFrameCount,
-			thumbnailHeightPx: cachedFrame.thumbnailHeightPx,
-			thumbnailWidthPx: cachedFrame.thumbnailWidthPx,
-		});
-		if (request.signal?.aborted) throw createAbortError();
+	if (
+		cachedFrames.frames.length > 0 &&
+		cachedFrames.thumbnailHeightPx !== null &&
+		cachedFrames.thumbnailWidthPx !== null
+	) {
+		if (request.onFrames) {
+			request.onFrames({
+				frames: cachedFrames.frames,
+				thumbnailCount: requestedFrameCount,
+				thumbnailHeightPx: cachedFrames.thumbnailHeightPx,
+				thumbnailWidthPx: cachedFrames.thumbnailWidthPx,
+			});
+			if (request.signal?.aborted) throw createAbortError();
+		} else {
+			for (const cachedFrame of cachedFrames.frames) {
+				request.onFrame?.({
+					frame: cachedFrame,
+					thumbnailCount: requestedFrameCount,
+					thumbnailHeightPx: cachedFrame.thumbnailHeightPx,
+					thumbnailWidthPx: cachedFrame.thumbnailWidthPx,
+				});
+				if (request.signal?.aborted) throw createAbortError();
+			}
+		}
 	}
 
 	if (
@@ -109,6 +125,7 @@ export async function loadBrowserVideoStripThumbnails(
 				thumbnailWidthPx: progress.thumbnailWidthPx,
 			});
 		},
+		onFrames: undefined,
 		timestampsUs: cachedFrames.missingTimestamps.map(
 			(timestamp) => timestamp.timestampUs,
 		),
@@ -124,7 +141,7 @@ export async function loadBrowserVideoStripThumbnails(
 		}
 	}
 
-	if (result?.status !== "ready") {
+	if (!result) {
 		result = await loadVideoStripThumbnailsOnCurrentThread(missingRequest);
 	}
 	if (request.signal?.aborted) throw createAbortError();
@@ -295,6 +312,7 @@ export function createVideoStripThumbnailWindow({
 
 function loadWorkerVideoStripThumbnails({
 	onFrame,
+	onFrames: _onFrames,
 	signal,
 	...request
 }: VideoStripThumbnailRequest): Promise<VideoStripThumbnailResult> {

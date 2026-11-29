@@ -35,7 +35,6 @@ type PanelContext = {
 	panels: PanelContent;
 	dragHandlers: Map<string, DragHandler>;
 	disabled: boolean;
-	altPressed: boolean;
 };
 const PanelsContext = createContext<PanelContext | null>(null);
 
@@ -49,35 +48,9 @@ export function WorkbenchPanelsProvider({
 	children: ReactNode;
 }) {
 	const [dragHandlers] = useState(() => new Map<string, DragHandler>());
-	const [altPressed, setAltPressed] = useState(false);
-	useLayoutEffect(() => {
-		if (disabled) {
-			setAltPressed(false);
-			return;
-		}
-		function syncModifier(event: KeyboardEvent | globalThis.PointerEvent) {
-			setAltPressed(event.altKey);
-		}
-		function clearModifier() {
-			setAltPressed(false);
-		}
-		// Pointer events reconcile modifier changes made outside this window.
-		window.addEventListener("keydown", syncModifier, true);
-		window.addEventListener("keyup", syncModifier, true);
-		window.addEventListener("pointermove", syncModifier, true);
-		window.addEventListener("blur", clearModifier);
-		document.addEventListener("visibilitychange", clearModifier);
-		return () => {
-			window.removeEventListener("keydown", syncModifier, true);
-			window.removeEventListener("keyup", syncModifier, true);
-			window.removeEventListener("pointermove", syncModifier, true);
-			window.removeEventListener("blur", clearModifier);
-			document.removeEventListener("visibilitychange", clearModifier);
-		};
-	}, [disabled]);
 	const value = useMemo(
-		() => ({ panels, dragHandlers, disabled, altPressed }),
-		[panels, dragHandlers, disabled, altPressed],
+		() => ({ panels, dragHandlers, disabled }),
+		[panels, dragHandlers, disabled],
 	);
 	return <PanelsContext value={value}>{children}</PanelsContext>;
 }
@@ -124,9 +97,6 @@ export function WorkbenchPanel({ id }: { id: WorkbenchPanelId }) {
 			<ContextMenuTrigger
 				className="workbench-panel-body select-auto"
 				data-workbench-panel={id}
-				data-layout-drag-ready={
-					(context?.altPressed && !context.disabled) || undefined
-				}
 				onPointerDownCapture={beginPanelDrag}
 				onClickCapture={(event) => {
 					if (!event.altKey || context?.disabled) return;

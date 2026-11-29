@@ -36,7 +36,6 @@ export class DefaultExportCancelledError extends Error {
 }
 
 export const browserDefaultExportRunner: DefaultExportRunner = {
-	cancelSupported: true,
 	run: runBrowserDefaultExport,
 };
 

@@ -69,6 +69,59 @@ vi.mock("mediabunny", () => {
 	};
 });
 
+const videoStripWorkerMock = vi.hoisted(() => ({
+	instances: [] as Array<{
+		addEventListener: ReturnType<typeof vi.fn>;
+		postMessage: ReturnType<typeof vi.fn>;
+		removeEventListener: ReturnType<typeof vi.fn>;
+		terminate: ReturnType<typeof vi.fn>;
+	}>,
+	result: null as VideoStripThumbnailResult | null,
+}));
+
+vi.mock("../video-strip/selection-video-strip.worker?worker", () => {
+	class MockVideoStripWorker {
+		private listeners = new Map<string, Set<(event: unknown) => void>>();
+
+		addEventListener = vi.fn(
+			(type: string, listener: (event: unknown) => void) => {
+				const listeners = this.listeners.get(type) ?? new Set();
+				listeners.add(listener);
+				this.listeners.set(type, listeners);
+			},
+		);
+
+		removeEventListener = vi.fn(
+			(type: string, listener: (event: unknown) => void) => {
+				this.listeners.get(type)?.delete(listener);
+			},
+		);
+
+		postMessage = vi.fn(() => {
+			queueMicrotask(() => {
+				for (const listener of this.listeners.get("message") ?? []) {
+					listener({
+						data: {
+							result: videoStripWorkerMock.result,
+							type: "done",
+						},
+					});
+				}
+			});
+		});
+
+		terminate = vi.fn();
+
+		constructor() {
+			videoStripWorkerMock.instances.push(this);
+		}
+	}
+
+	return {
+		default: MockVideoStripWorker,
+	};
+});
+
 beforeEach(() => {
 	clearVideoStripThumbnailCache();
 	mediabunnyMock.canvases = [];
@@ -76,6 +129,8 @@ beforeEach(() => {
 	mediabunnyMock.primaryVideoTrack = createVideoTrack();
 	mediabunnyMock.sinkOptions = [];
 	mediabunnyMock.timestamps = [];
+	videoStripWorkerMock.instances = [];
+	videoStripWorkerMock.result = null;
 });
 
 afterEach(() => {
@@ -377,6 +432,46 @@ describe("video strip thumbnail generation", () => {
 		]);
 		expect(mediabunnyMock.inputInstances).toHaveLength(1);
 		expect(onFrame).toHaveBeenCalledTimes(4);
+
+		const onFrames = vi.fn();
+		const onSingleFrame = vi.fn();
+		const thirdResult = await loadBrowserVideoStripThumbnails({
+			assetDurationUs: 8_000_000,
+			devicePixelRatio: 2,
+			onFrame: onSingleFrame,
+			onFrames,
+			source,
+			thumbnailHeightPx: 54,
+			timestampsUs: [1_000_000, 2_750_000, 4_500_000, 6_250_000],
+		});
+		expect(thirdResult.status).toBe("ready");
+		expect(onFrames).toHaveBeenCalledTimes(1);
+		expect(onFrames.mock.calls[0]?.[0].frames).toHaveLength(4);
+		expect(onSingleFrame).not.toHaveBeenCalled();
+	});
+
+	it("keeps a worker's domain-unavailable result final instead of decoding on the main thread", async () => {
+		vi.stubGlobal("Worker", vi.fn());
+		videoStripWorkerMock.result = {
+			reason: "Unsupported codec",
+			status: "unavailable",
+		};
+
+		const result = await loadBrowserVideoStripThumbnails({
+			assetDurationUs: 8_000_000,
+			devicePixelRatio: 1,
+			source: new Blob(["video"], { type: "video/mp4" }),
+			thumbnailHeightPx: 54,
+			timestampsUs: [1_000_000, 2_000_000],
+		});
+
+		expect(result).toEqual({
+			reason: "Unsupported codec",
+			status: "unavailable",
+		});
+		expect(videoStripWorkerMock.instances).toHaveLength(1);
+		expect(videoStripWorkerMock.instances[0]?.terminate).toHaveBeenCalledOnce();
+		expect(mediabunnyMock.inputInstances).toHaveLength(0);
 	});
 
 	it("disposes main-thread decoding as soon as its viewport request aborts", async () => {

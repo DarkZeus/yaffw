@@ -12,6 +12,7 @@ describe("createScheduledWindowEngine", () => {
 			durationSeconds: 30,
 			horizonSeconds: 2,
 			lowWaterSeconds: 1.5,
+			trackDestination: () => context.destination,
 			trackIds: ["pcm", "silent", "failed"],
 		});
 		engine.beginGeneration({ generationId: 1, startSeconds: 0 });
@@ -49,13 +50,14 @@ describe("createScheduledWindowEngine", () => {
 		await engine.destroy();
 	});
 
-	it("invalidates scheduled nodes across pause, speed, routing, and generation changes", async () => {
+	it("invalidates scheduled nodes across pause, speed, and generation changes", async () => {
 		const context = createAudioContextSpy();
 		const engine = createScheduledWindowEngine({
 			createAudioContext: () => context,
 			durationSeconds: 30,
 			horizonSeconds: 3,
 			lowWaterSeconds: 1,
+			trackDestination: () => context.destination,
 			trackIds: ["audio-1"],
 		});
 		engine.beginGeneration({ generationId: 1, startSeconds: 4 });
@@ -70,31 +72,30 @@ describe("createScheduledWindowEngine", () => {
 		engine.pause();
 		expect(engine.getCurrentTime()).toBe(4.5);
 		expect(firstSource?.stop).toHaveBeenCalledOnce();
+		expect(firstSource?.buffer).toBeNull();
 
 		engine.setPlaybackRate(2);
 		await engine.play();
 		expect(context.createdSources[1]?.start).toHaveBeenCalledWith(0.5, 0.5);
 		expect(context.createdSources[1]?.playbackRate.value).toBe(2);
 
-		engine.rebuildTrackRouting("audio-1");
-		expect(context.createdSources[1]?.stop).toHaveBeenCalledOnce();
-		expect(context.createdSources).toHaveLength(3);
-
 		engine.beginGeneration({ generationId: 2, startSeconds: 12 });
+		expect(context.createdSources[1]?.stop).toHaveBeenCalledOnce();
 		expect(engine.applyTrackStates({ generationId: 1, tracks: [] })).toBe(
 			false,
 		);
-		expect(engine.getMetrics().staleTrackStatePublications).toBe(1);
+		expect(engine.getStatus()).toBe("preparing");
 		expect(engine.getCurrentTime()).toBe(12);
 	});
 
-	it("records an underrun after scheduled coverage expires and releases PCM on teardown", async () => {
+	it("requests lookahead below low-water and releases scheduled sources on teardown", async () => {
 		const context = createAudioContextSpy();
 		const engine = createScheduledWindowEngine({
 			createAudioContext: () => context,
 			durationSeconds: 30,
 			horizonSeconds: 1,
 			lowWaterSeconds: 0.25,
+			trackDestination: () => context.destination,
 			trackIds: ["audio-1"],
 		});
 		engine.beginGeneration({ generationId: 1, startSeconds: 0 });
@@ -105,21 +106,19 @@ describe("createScheduledWindowEngine", () => {
 		await engine.play();
 
 		context.currentTime = 0.4;
+		expect(engine.tick().needsLookahead).toBe(false);
+		context.currentTime = 0.8;
+		expect(engine.tick()).toEqual({
+			needsLookahead: true,
+			throughSeconds: 1.8,
+		});
 		context.createdSources[0]?.emitEnded();
-		engine.tick();
-		expect(engine.getMetrics().underruns).toBe(1);
-		context.currentTime = 0.6;
-		engine.tick();
-		expect(engine.getMetrics().totalUnderrunSeconds).toBeCloseTo(0.2);
-		expect(engine.getMetrics().maxUnderrunSeconds).toBeCloseTo(0.2);
-		context.currentTime = 1.1;
-		engine.tick();
-		expect(engine.getMetrics().retainedPcmBytes).toBe(0);
+		expect(context.createdSources[0]?.buffer).toBeNull();
+		expect(context.createdSources[0]?.disconnect).toHaveBeenCalledOnce();
 
 		await engine.destroy();
 		await engine.destroy();
 		expect(context.close).toHaveBeenCalledOnce();
-		expect(engine.getMetrics().cleanupCount).toBe(1);
 	});
 });
 
@@ -176,20 +175,6 @@ function createAudioContextSpy() {
 			context.createdSources.push(source);
 			return source;
 		}),
-		createGain: vi.fn(() => {
-			const gain = {
-				connect: vi.fn(),
-				disconnect: vi.fn(),
-				gain: { value: 1 },
-			};
-			context.createdGains.push(gain);
-			return gain;
-		}),
-		createdGains: [] as Array<{
-			connect: ReturnType<typeof vi.fn>;
-			disconnect: ReturnType<typeof vi.fn>;
-			gain: { value: number };
-		}>,
 		createdSources: [] as Array<{
 			buffer: AudioBuffer | null;
 			connect: ReturnType<typeof vi.fn>;

@@ -138,6 +138,10 @@ async function decodeWaveformLane({
 	let projectedThroughSeconds = 0;
 	const sink = new AudioSampleSink(track);
 	const buckets = new Float32Array(WAVEFORM_SAMPLE_COUNT);
+	const scratch: WaveformSampleScratch = {
+		channelData: new Float32Array(0),
+		frameAmplitudes: new Float32Array(0),
+	};
 	let framesRead = 0;
 	let sampleRate = 0;
 	const iterator = sink
@@ -200,6 +204,7 @@ async function decodeWaveformLane({
 					buckets,
 					mediaDurationSeconds: assetDurationSeconds,
 					sample,
+					scratch,
 					timestampSeconds,
 				});
 				packetTimeline.prune(timestampSeconds);
@@ -230,14 +235,21 @@ async function decodeWaveformLane({
 	};
 }
 
+type WaveformSampleScratch = {
+	channelData: Float32Array;
+	frameAmplitudes: Float32Array;
+};
+
 export function addAudioSampleToBuckets({
 	buckets,
 	mediaDurationSeconds,
 	sample,
+	scratch,
 	timestampSeconds = sample.timestamp,
 }: {
 	buckets: MutableWaveformBuckets;
 	mediaDurationSeconds: number;
+	scratch?: WaveformSampleScratch;
 	timestampSeconds?: number;
 	sample: Pick<
 		AudioSample,
@@ -248,39 +260,51 @@ export function addAudioSampleToBuckets({
 		| "timestamp"
 	>;
 }) {
-	const frameAmplitudes = new Float32Array(sample.numberOfFrames);
-	const channelData = new Float32Array(sample.numberOfFrames);
+	const frameCount = sample.numberOfFrames;
+	const channelCount = sample.numberOfChannels;
+	if (frameCount <= 0 || channelCount <= 0 || buckets.length === 0) {
+		return;
+	}
 
-	for (
-		let channelIndex = 0;
-		channelIndex < sample.numberOfChannels;
-		channelIndex += 1
-	) {
+	let frameAmplitudes: Float32Array;
+	let channelData: Float32Array;
+	if (scratch) {
+		if (scratch.frameAmplitudes.length < frameCount) {
+			scratch.frameAmplitudes = new Float32Array(frameCount);
+			scratch.channelData = new Float32Array(frameCount);
+		}
+		frameAmplitudes = scratch.frameAmplitudes.subarray(0, frameCount);
+		channelData = scratch.channelData.subarray(0, frameCount);
+	} else {
+		frameAmplitudes = new Float32Array(frameCount);
+		channelData = new Float32Array(frameCount);
+	}
+
+	for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
 		sample.copyTo(channelData, {
 			format: "f32-planar",
 			planeIndex: channelIndex,
 		});
 
-		for (
-			let frameIndex = 0;
-			frameIndex < sample.numberOfFrames;
-			frameIndex += 1
-		) {
-			frameAmplitudes[frameIndex] =
-				(frameAmplitudes[frameIndex] ?? 0) +
-				Math.abs(channelData[frameIndex] ?? 0);
+		if (channelIndex === 0) {
+			for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
+				frameAmplitudes[frameIndex] = Math.abs(channelData[frameIndex] ?? 0);
+			}
+		} else {
+			for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
+				frameAmplitudes[frameIndex] += Math.abs(channelData[frameIndex] ?? 0);
+			}
 		}
 	}
 
-	const secondsPerBucket = mediaDurationSeconds / buckets.length;
+	const invSampleRate = 1 / sample.sampleRate;
+	const invSecondsPerBucket = buckets.length / mediaDurationSeconds;
+	const invChannels = 1 / channelCount;
+	const lastBucketIndex = buckets.length - 1;
 
-	for (
-		let frameIndex = 0;
-		frameIndex < sample.numberOfFrames;
-		frameIndex += 1
-	) {
+	for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
 		const sampleTimestampSeconds =
-			timestampSeconds + frameIndex / sample.sampleRate;
+			timestampSeconds + frameIndex * invSampleRate;
 
 		if (
 			sampleTimestampSeconds < 0 ||
@@ -290,13 +314,13 @@ export function addAudioSampleToBuckets({
 		}
 
 		const bucketIndex = Math.min(
-			buckets.length - 1,
-			Math.floor(sampleTimestampSeconds / secondsPerBucket),
+			lastBucketIndex,
+			Math.floor(sampleTimestampSeconds * invSecondsPerBucket),
 		);
-		buckets[bucketIndex] = Math.max(
-			buckets[bucketIndex] ?? 0,
-			(frameAmplitudes[frameIndex] ?? 0) / Math.max(1, sample.numberOfChannels),
-		);
+		const amplitude = frameAmplitudes[frameIndex] * invChannels;
+		if (amplitude > (buckets[bucketIndex] ?? 0)) {
+			buckets[bucketIndex] = amplitude;
+		}
 	}
 }
 

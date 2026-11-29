@@ -2,10 +2,7 @@ import type { AudioTrackChannelMode } from "@/editor-core/model";
 import type { MediaWindowProvider } from "../engine/media-window-provider";
 import type { PreviewAudioContextLifecycleSource } from "../engine/preview-audio-context-lifecycle";
 import type { PreviewGainParam } from "../engine/preview-gain-transition";
-import type {
-	ScheduledWindowEngineMetrics,
-	ScheduledWindowEngineStatus,
-} from "../engine/scheduled-window-engine";
+import type { ScheduledWindowEngineStatus } from "../engine/scheduled-window-engine";
 import type { PreviewAudioResource } from "./preview-audio-resources.types";
 
 export type PreviewTrackGainControls = {
@@ -16,19 +13,9 @@ export type PreviewTrackGainControls = {
 export type PreviewAudioEngine = {
 	destroy: () => void;
 	subscribe: (listener: () => void) => () => void;
-	getMetrics: () => {
-		generationsOpened: number;
-		generationsCancelled: number;
-		stalePullResults: number;
-		trackRetries: number;
-		cleanupCount: number;
-		activeTimers: number;
-		engine: ScheduledWindowEngineMetrics;
-	};
 	retryTrack: (trackId: string) => Promise<void>;
 	setPlaybackEnd: (endSeconds: number | null) => void;
 	getCurrentTime: () => number;
-	getPresentationTime: () => number;
 	getStatus: () => PreviewAudioEngineStatus;
 	getPlaybackState: () => PreviewAudioPlaybackState;
 	pause: () => void;
@@ -104,7 +91,6 @@ export type PreviewAudioContextLike = PreviewAudioContextLifecycleSource & {
 	createChannelSplitter?: (numberOfOutputs?: number) => PreviewAudioNodeLike;
 	createGain: () => PreviewAudioGainNodeLike;
 	currentTime: number;
-	getOutputTimestamp?: () => { contextTime?: number; performanceTime?: number };
 	destination: PreviewAudioNodeLike;
 	resume?: () => Promise<void> | void;
 	sampleRate: number;
@@ -143,7 +129,6 @@ export type PreviewAudioBufferSourceNodeLike = PreviewAudioNodeLike & {
 
 export type CreatePreviewAudioEngineOptions = {
 	createAudioContext?: () => PreviewAudioContextLike;
-	outputTimingEnabled?: boolean;
 	provider: MediaWindowProvider;
 	initialTimeSeconds?: number;
 	initialPlaybackRate?: number;

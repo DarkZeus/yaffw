@@ -42,6 +42,10 @@ export type PreviewLevelMeterProps = {
 	zones?: PreviewLevelMeterZone[];
 };
 
+const DEFAULT_PREVIEW_LEVEL_METER_TICKS = createDefaultPreviewLevelMeterTicks(
+	previewPeakMeterVisualRange,
+);
+
 export function PreviewLevelMeter({
 	channelWidthRem,
 	channels,
@@ -55,8 +59,19 @@ export function PreviewLevelMeter({
 	visualRange = previewPeakMeterVisualRange,
 	zones = previewPeakMeterZones,
 }: PreviewLevelMeterProps) {
-	const range = normalizeVisualRange(visualRange);
-	const resolvedTicks = ticks ?? createDefaultPreviewLevelMeterTicks(range);
+	const { ceilingDb, floorDb } = visualRange;
+	const range = useMemo(
+		() => normalizeVisualRange(ceilingDb, floorDb),
+		[ceilingDb, floorDb],
+	);
+	const defaultTicks = useMemo(
+		() =>
+			range === previewPeakMeterVisualRange
+				? DEFAULT_PREVIEW_LEVEL_METER_TICKS
+				: createDefaultPreviewLevelMeterTicks(range),
+		[range],
+	);
+	const resolvedTicks = ticks ?? defaultTicks;
 
 	return (
 		<section
@@ -562,10 +577,17 @@ function clampDb(
 	return Math.min(Math.max(db, floorDb), ceilingDb);
 }
 
-function normalizeVisualRange({
-	ceilingDb,
-	floorDb,
-}: PreviewLevelMeterVisualRange): PreviewLevelMeterVisualRange {
+function normalizeVisualRange(
+	ceilingDb: number,
+	floorDb: number,
+): PreviewLevelMeterVisualRange {
+	if (
+		ceilingDb === previewPeakMeterVisualRange.ceilingDb &&
+		floorDb === previewPeakMeterVisualRange.floorDb
+	) {
+		return previewPeakMeterVisualRange;
+	}
+
 	if (
 		Number.isFinite(floorDb) &&
 		Number.isFinite(ceilingDb) &&

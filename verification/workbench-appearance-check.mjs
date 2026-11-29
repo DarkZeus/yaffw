@@ -34,14 +34,9 @@ async function palette(page, selector = ".cinema-workbench") {
 }
 async function waveformImage(page) {
 	return page
-		.locator(".selection-waveform-surface")
+		.locator(".selection-waveform-surface canvas")
 		.first()
-		.evaluate((el) => {
-			const host = [...el.querySelectorAll("*")].find(
-				(child) => child.shadowRoot,
-			);
-			return host?.shadowRoot.querySelector("canvas")?.toDataURL();
-		});
+		.evaluate((canvas) => canvas.toDataURL());
 }
 try {
 	await mkdir(output, { recursive: true });
@@ -97,7 +92,7 @@ try {
 		.getByRole("button", { name: "Start export", exact: true })
 		.waitFor({ timeout: 20000 });
 	await page
-		.locator('.selection-waveform-surface[data-renderer="wavesurfer"]')
+		.locator('.selection-waveform-surface[data-renderer="canvas"]')
 		.first()
 		.waitFor({ timeout: 20000 });
 	await page.waitForFunction(() =>
@@ -121,16 +116,14 @@ try {
 		"Thumbnail timestamps must retain readable contrast in the light selection",
 	);
 	const lightWaveform = await waveformImage(page);
-	assert.ok(lightWaveform, "WaveSurfer must paint a real canvas");
+	assert.ok(lightWaveform, "Waveform canvas must paint a real canvas");
 	await appearance(page, "dark");
 	const darkPalette = await palette(page);
 	assert.notEqual(lightPalette.waveform, darkPalette.waveform);
 	await page.waitForFunction((previous) => {
-		const root = document.querySelector(".selection-waveform-surface");
-		const host = [...root.querySelectorAll("*")].find(
-			(child) => child.shadowRoot,
-		);
-		const current = host?.shadowRoot.querySelector("canvas")?.toDataURL();
+		const current = document
+			.querySelector(".selection-waveform-surface canvas")
+			?.toDataURL();
 		return Boolean(current && current !== previous);
 	}, lightWaveform);
 	assert.ok(
@@ -142,7 +135,7 @@ try {
 	await page.waitForFunction(
 		() =>
 			document.querySelector(".selection-waveform-surface").dataset.renderer ===
-			"wavesurfer",
+			"canvas",
 	);
 	await page.screenshot({ path: resolve(output, "light-ready.png") });
 	console.log(

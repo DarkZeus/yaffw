@@ -48,6 +48,8 @@
 		"tmp/**",
 		"docs/**",
 		"public/**",
+		"marketing/**",
+		"prototypes/nle/dist/**",
 		"prototypes/nle/media/**"
 	],
 	"overrides": [

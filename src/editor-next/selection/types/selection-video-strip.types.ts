@@ -8,6 +8,7 @@ export type VideoStripThumbnailRequest = {
 	assetDurationUs: MediaTimeUs;
 	devicePixelRatio: number;
 	onFrame?: (progress: VideoStripThumbnailProgress) => void;
+	onFrames?: (progress: VideoStripThumbnailBatchProgress) => void;
 	signal?: AbortSignal;
 	source: Blob;
 	thumbnailHeightPx: number;
@@ -22,6 +23,13 @@ export type VideoStripThumbnailFrame = {
 
 export type VideoStripThumbnailProgress = {
 	frame: VideoStripThumbnailFrame;
+	thumbnailCount: number;
+	thumbnailHeightPx: number;
+	thumbnailWidthPx: number;
+};
+
+export type VideoStripThumbnailBatchProgress = {
+	frames: VideoStripThumbnailFrame[];
 	thumbnailCount: number;
 	thumbnailHeightPx: number;
 	thumbnailWidthPx: number;
@@ -76,5 +84,5 @@ export type VideoStripThumbnailViewport = {
 
 export type VideoStripWorkerRequest = Omit<
 	VideoStripThumbnailRequest,
-	"onFrame" | "signal"
+	"onFrame" | "onFrames" | "signal"
 >;

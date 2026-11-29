@@ -3,7 +3,6 @@ import {
 	type MouseEvent as ReactMouseEvent,
 	type PointerEvent as ReactPointerEvent,
 	memo,
-	useCallback,
 } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,14 +11,8 @@ import {
 	TooltipContent,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
-import type {
-	AudioMixTrackDecision,
-	MediaTimeUs,
-	Selection,
-} from "@/editor-core/model";
+import type { AudioMixTrackDecision } from "@/editor-core/model";
 import { usePreviewAudioMonitoring } from "../../audio/engine/preview-audio-monitoring-provider";
-import type { ActiveMediaAssetCleanupScope } from "../../media-work/scopes/active-media-asset-cleanup-scope";
-import type { BeginSelectionGesture } from "../timeline/use-selection-gesture";
 import type { WaveformLaneState } from "../types/selection-waveform-lanes.types";
 import {
 	type WaveformLaneIdentityViewModel,
@@ -32,43 +25,24 @@ export type WaveformLanePointerEvent =
 	| ReactPointerEvent<HTMLButtonElement>;
 
 export type WaveformLaneProps = {
-	activeMediaAssetCleanupScope?: ActiveMediaAssetCleanupScope;
 	audioDecision?: AudioMixTrackDecision;
 	audioPreviewPreparing: boolean;
-	durationUs: MediaTimeUs;
 	lane: WaveformLaneState;
 	laneHeaderWidthPx: number;
-	minimumSelectionDurationUs: MediaTimeUs;
 	onAudioTrackIncludedChange?: (trackId: string, include: boolean) => void;
-	onPlayheadSeekRequested: (playheadUs: MediaTimeUs) => void;
 	onPointerDown: (event: WaveformLanePointerEvent) => void;
-	onSelectionGestureStart: BeginSelectionGesture;
-	onSelectionRegionAvailabilityChange: (
-		trackId: string,
-		available: boolean,
-	) => void;
-	selection: Selection;
 	selectionEditingDisabled: boolean;
-	selectionEditInProgress: boolean;
 	trackIndex: number;
 };
 
 export const WaveformLane = memo(function WaveformLane({
-	activeMediaAssetCleanupScope,
 	audioDecision,
 	audioPreviewPreparing,
-	durationUs,
 	lane,
 	laneHeaderWidthPx,
-	minimumSelectionDurationUs,
 	onAudioTrackIncludedChange,
-	onPlayheadSeekRequested,
 	onPointerDown,
-	onSelectionGestureStart,
-	onSelectionRegionAvailabilityChange,
-	selection,
 	selectionEditingDisabled,
-	selectionEditInProgress,
 	trackIndex,
 }: WaveformLaneProps) {
 	const { soloedAudioTrackId, toggleSoloedAudioTrack } =
@@ -81,11 +55,6 @@ export const WaveformLane = memo(function WaveformLane({
 	const metadataLabel = identity.metadata.join(" / ");
 	const audioIncluded = audioDecision?.include ?? true;
 	const soloActive = soloedAudioTrackId === lane.track.id;
-	const publishSelectionRegionAvailability = useCallback(
-		(available: boolean) =>
-			onSelectionRegionAvailabilityChange(lane.track.id, available),
-		[lane.track.id, onSelectionRegionAvailabilityChange],
-	);
 
 	return (
 		<div
@@ -187,21 +156,7 @@ export const WaveformLane = memo(function WaveformLane({
 			>
 				<div className="absolute inset-x-0 top-1/2 h-px bg-workbench-border" />
 				{lane.status === "ready" ? (
-					<WaveformSurface
-						activeMediaAssetCleanupScope={activeMediaAssetCleanupScope}
-						durationUs={durationUs}
-						label={identity.title}
-						minimumSelectionDurationUs={minimumSelectionDurationUs}
-						onPlayheadSeekRequested={onPlayheadSeekRequested}
-						onSelectionGestureStart={onSelectionGestureStart}
-						onSelectionRegionAvailabilityChange={
-							publishSelectionRegionAvailability
-						}
-						samples={lane.samples}
-						selection={selection}
-						selectionEditingDisabled={selectionEditingDisabled}
-						selectionEditInProgress={selectionEditInProgress}
-					/>
+					<WaveformSurface label={identity.title} samples={lane.samples} />
 				) : (
 					<div className="absolute inset-0 grid place-items-center px-4 text-xs text-muted-foreground">
 						{lane.status === "loading"

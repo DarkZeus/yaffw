@@ -84,11 +84,54 @@ describe("renderBrowserAudioMix", () => {
 			expect(mediabunnyMock.inputInstances[0]?.dispose).toHaveBeenCalledOnce();
 		},
 	);
+
+	it("decodes selected tracks concurrently while preserving order and scaling peak-exceeding output in place", async () => {
+		let releaseFirstTrack!: () => void;
+		let secondTrackStarted = false;
+		const trackA = createAudioTrack("audio-0", {
+			numberOfChannels: 2,
+			sampleRate: 44_100,
+		});
+		trackA.getNumberOfChannels.mockImplementation(
+			() =>
+				new Promise<number>((resolve) => {
+					releaseFirstTrack = () => resolve(2);
+				}),
+		);
+		trackA.packets = [{ timestamp: 0, duration: 1 }];
+		const trackB = createAudioTrack("audio-1", {
+			numberOfChannels: 2,
+			sampleRate: 48_000,
+		});
+		trackB.getNumberOfChannels.mockImplementation(async () => {
+			secondTrackStarted = true;
+			return 2;
+		});
+		trackB.packets = [{ timestamp: 0, duration: 1 }];
+		mediabunnyMock.tracks = [trackA, trackB];
+		FakeOfflineAudioContext.nextRenderedPeak = 2;
+
+		const audioMix = createIncludedAudioMix(["audio-0", "audio-1"]);
+		const mixPromise = renderBrowserAudioMix({
+			audioMix,
+			selection: { startUs: 0, endUs: 1_000_000 },
+			signal: new AbortController().signal,
+			source: new Blob(["media"]),
+		});
+
+		await vi.waitFor(() => expect(secondTrackStarted).toBe(true));
+		releaseFirstTrack();
+		const result = await mixPromise;
+		expect(result).toBe(FakeOfflineAudioContext.lastRendered);
+		expect(result?.sampleRate).toBe(44_100);
+		expect(result?.getChannelData(0)[0]).toBeCloseTo(10 ** (-1 / 20), 5);
+		FakeOfflineAudioContext.nextRenderedPeak = 0;
+	});
 });
 
 type MockAudioTrack = {
-	getNumberOfChannels: ReturnType<typeof vi.fn>;
-	getSampleRate: ReturnType<typeof vi.fn>;
+	getNumberOfChannels: ReturnType<typeof vi.fn<() => Promise<number>>>;
+	getSampleRate: ReturnType<typeof vi.fn<() => Promise<number>>>;
 	id: string;
 	getCodec: () => Promise<string>;
 	getPreRollDuration: () => Promise<number>;
@@ -105,8 +148,10 @@ function createAudioTrack(
 ): MockAudioTrack {
 	return {
 		packets: [],
-		getNumberOfChannels: vi.fn(async () => numberOfChannels),
-		getSampleRate: vi.fn(async () => sampleRate),
+		getNumberOfChannels: vi.fn<() => Promise<number>>(
+			async () => numberOfChannels,
+		),
+		getSampleRate: vi.fn<() => Promise<number>>(async () => sampleRate),
 		id,
 		getCodec: async () => "aac",
 		getPreRollDuration: async () => 0,
@@ -202,6 +247,8 @@ class FakeAudioBuffer {
 }
 
 class FakeOfflineAudioContext {
+	static lastRendered: FakeAudioBuffer | null = null;
+	static nextRenderedPeak = 0;
 	readonly destination = {};
 	private readonly rendered: FakeAudioBuffer;
 
@@ -211,6 +258,11 @@ class FakeOfflineAudioContext {
 			numberOfChannels,
 			sampleRate,
 		});
+		if (FakeOfflineAudioContext.nextRenderedPeak > 0) {
+			this.rendered.getChannelData(0)[0] =
+				FakeOfflineAudioContext.nextRenderedPeak;
+		}
+		FakeOfflineAudioContext.lastRendered = this.rendered;
 	}
 
 	createBufferSource() {
