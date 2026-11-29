@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	FOLLOWER_MAX_RATE_CORRECTION,
+	FOLLOWER_SEEK_SETTLED_MIN_SECONDS,
+	followerSeekHasSettled,
 	planVideoFollowerSync,
 } from "./video-follower-sync";
 
@@ -135,5 +137,60 @@ describe("planVideoFollowerSync", () => {
 				videoTimeSeconds: 2,
 			}),
 		).toEqual({ action: "none" });
+	});
+});
+
+describe("followerSeekHasSettled", () => {
+	it("uses the 20 ms minimum tolerance when frame duration is shorter (e.g. 60 fps)", () => {
+		const frame60fpsUs = 16_667;
+		expect(
+			followerSeekHasSettled({
+				frameDurationUs: frame60fpsUs,
+				pendingSeekSeconds: 4,
+				videoTimeSeconds: 4 + FOLLOWER_SEEK_SETTLED_MIN_SECONDS,
+			}),
+		).toBe(true);
+		expect(
+			followerSeekHasSettled({
+				frameDurationUs: frame60fpsUs,
+				pendingSeekSeconds: 4,
+				videoTimeSeconds: 4 - FOLLOWER_SEEK_SETTLED_MIN_SECONDS - 0.001,
+			}),
+		).toBe(false);
+	});
+
+	it("expands tolerance to one frame duration for slower frame rates", () => {
+		const frame10fpsUs = 100_000;
+		expect(
+			followerSeekHasSettled({
+				frameDurationUs: frame10fpsUs,
+				pendingSeekSeconds: 5,
+				videoTimeSeconds: 5.095,
+			}),
+		).toBe(true);
+		expect(
+			followerSeekHasSettled({
+				frameDurationUs: frame10fpsUs,
+				pendingSeekSeconds: 5,
+				videoTimeSeconds: 5.105,
+			}),
+		).toBe(false);
+	});
+
+	it("falls back to the minimum tolerance when frameDurationUs is zero or negative", () => {
+		expect(
+			followerSeekHasSettled({
+				frameDurationUs: 0,
+				pendingSeekSeconds: 2,
+				videoTimeSeconds: 2.019,
+			}),
+		).toBe(true);
+		expect(
+			followerSeekHasSettled({
+				frameDurationUs: -10_000,
+				pendingSeekSeconds: 2,
+				videoTimeSeconds: 2.025,
+			}),
+		).toBe(false);
 	});
 });

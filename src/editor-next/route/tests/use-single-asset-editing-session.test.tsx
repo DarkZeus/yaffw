@@ -14,116 +14,121 @@ afterEach(() => {
 });
 
 describe("useSingleAssetEditingSession", () => {
-	it("ignores stale successful Media asset analysis after confirmed Close file and re-import", async () => {
-		const inspections: Array<{
-			deferred: Deferred<LocalMediaAssetInspection>;
-			fileName: string;
-		}> = [];
-		const sessionRef: { current: SingleAssetEditingSession | null } = {
-			current: null,
-		};
-		let assetId = 0;
-		let draftId = 0;
+	it.each(["resolves", "rejects"] as const)(
+		"ignores stale Media asset analysis when an earlier import %s after Close file and re-import",
+		async (outcome) => {
+			const inspections: Array<{
+				deferred: Deferred<LocalMediaAssetInspection>;
+				fileName: string;
+			}> = [];
+			const sessionRef: { current: SingleAssetEditingSession | null } = {
+				current: null,
+			};
+			let assetId = 0;
+			let draftId = 0;
 
-		render(
-			<SingleAssetEditingSessionProbe
-				createAssetId={() => `asset-${++assetId}`}
-				createDraftId={() => `draft-${++draftId}`}
-				inspectLocalAsset={(draft) => {
-					const deferred = createDeferred<LocalMediaAssetInspection>();
-					inspections.push({
-						deferred,
-						fileName: draft.provenance.fileName,
-					});
+			render(
+				<SingleAssetEditingSessionProbe
+					createAssetId={() => `asset-${++assetId}`}
+					createDraftId={() => `draft-${++draftId}`}
+					inspectLocalAsset={(draft) => {
+						const deferred = createDeferred<LocalMediaAssetInspection>();
+						inspections.push({
+							deferred,
+							fileName: draft.provenance.fileName,
+						});
 
-					return deferred.promise;
-				}}
-				sessionRef={sessionRef}
-			/>,
-		);
-
-		let firstImport: Promise<void> | undefined;
-		let secondImport: Promise<void> | undefined;
-
-		act(() => {
-			firstImport = sessionRef.current?.commands.importLocalFile(
-				new File(["first video"], "first.mp4", { type: "video/mp4" }),
+						return deferred.promise;
+					}}
+					sessionRef={sessionRef}
+				/>,
 			);
-			secondImport = sessionRef.current?.commands.importLocalFile(
-				new File(["second video"], "second.mp4", { type: "video/mp4" }),
-			);
-		});
 
-		await waitFor(() => {
-			expect(inspections.map((inspection) => inspection.fileName)).toEqual([
-				"first.mp4",
-				"second.mp4",
-			]);
-		});
-		expect(sessionRef.current?.session).toMatchObject({
-			draft: { label: "second.mp4" },
-			status: "loading",
-		});
+			let firstImport: Promise<void> | undefined;
+			let secondImport: Promise<void> | undefined;
 
-		await act(async () => {
-			inspections[1]?.deferred.resolve(supportedInspection);
-			await secondImport;
-		});
-
-		await waitFor(() => {
-			const session = sessionRef.current?.session;
-			expect(session?.status).toBe("ready");
-			if (session?.status !== "ready") {
-				return;
-			}
-			expect(session.asset.label).toBe("second.mp4");
-		});
-
-		const previousPreview = sessionRef.current?.preview;
-		act(() => {
-			sessionRef.current?.commands.requestCloseFile();
-		});
-		expect(previousPreview?.cleanupScope.isCurrent()).toBe(false);
-		expect(sessionRef.current?.preview).toBeNull();
-
-		let reopened: Promise<void> | undefined;
-		act(() => {
-			if (!previousPreview) throw new Error("Expected Preview resources.");
-			reopened = sessionRef.current?.commands.importLocalFile(
-				previousPreview.source,
-			);
-		});
-		await act(async () => {
-			inspections[2]?.deferred.resolve(supportedInspection);
-			await reopened;
-		});
-		const reopenedPreview = sessionRef.current?.preview;
-		expect(reopenedPreview?.source).toBe(previousPreview?.source);
-		expect(reopenedPreview?.cleanupScope).not.toBe(
-			previousPreview?.cleanupScope,
-		);
-
-		await act(async () => {
-			inspections[0]?.deferred.resolve({
-				...supportedInspection,
+			act(() => {
+				firstImport = sessionRef.current?.commands.importLocalFile(
+					new File(["first video"], "first.mp4", { type: "video/mp4" }),
+				);
+				secondImport = sessionRef.current?.commands.importLocalFile(
+					new File(["second video"], "second.mp4", { type: "video/mp4" }),
+				);
 			});
-			await firstImport;
-		});
 
-		await waitFor(() => {
-			const session = sessionRef.current?.session;
-			expect(session?.status).toBe("ready");
-			if (session?.status !== "ready") {
-				return;
-			}
-			expect(session.asset.label).toBe("second.mp4");
-			expect(sessionRef.current?.preview).toBe(reopenedPreview);
-			expect(reopenedPreview?.cleanupScope.isCurrent()).toBe(true);
-			expect(sessionRef.current?.preview?.cleanupScope?.assetId).toBe(
-				session.asset.id,
+			await waitFor(() => {
+				expect(inspections.map((inspection) => inspection.fileName)).toEqual([
+					"first.mp4",
+					"second.mp4",
+				]);
+			});
+			expect(sessionRef.current?.session).toMatchObject({
+				draft: { label: "second.mp4" },
+				status: "loading",
+			});
+
+			await act(async () => {
+				inspections[1]?.deferred.resolve(supportedInspection);
+				await secondImport;
+			});
+
+			await waitFor(() => {
+				expect(sessionRef.current?.session).toMatchObject({
+					asset: { label: "second.mp4" },
+					status: "ready",
+				});
+			});
+
+			const previousPreview = sessionRef.current?.preview;
+			act(() => {
+				sessionRef.current?.commands.requestCloseFile();
+			});
+			expect(previousPreview?.cleanupScope.isCurrent()).toBe(false);
+			expect(sessionRef.current?.preview).toBeNull();
+
+			let reopened: Promise<void> | undefined;
+			act(() => {
+				if (!previousPreview) throw new Error("Expected Preview resources.");
+				reopened = sessionRef.current?.commands.importLocalFile(
+					previousPreview.source,
+				);
+			});
+			await act(async () => {
+				inspections[2]?.deferred.resolve(supportedInspection);
+				await reopened;
+			});
+			const reopenedPreview = sessionRef.current?.preview;
+			expect(reopenedPreview?.source).toBe(previousPreview?.source);
+			expect(reopenedPreview?.cleanupScope).not.toBe(
+				previousPreview?.cleanupScope,
 			);
-		});
-	});
+
+			await act(async () => {
+				if (outcome === "resolves") {
+					inspections[0]?.deferred.resolve({ ...supportedInspection });
+				} else {
+					inspections[0]?.deferred.reject(
+						new Error("First analysis failed late."),
+					);
+				}
+				await firstImport;
+			});
+
+			await waitFor(() => {
+				const session = sessionRef.current?.session;
+				expect(session?.status).toBe("ready");
+				if (session?.status !== "ready") {
+					return;
+				}
+				expect(session.asset.label).toBe("second.mp4");
+				expect(sessionRef.current?.preview).toBe(reopenedPreview);
+				expect(reopenedPreview?.cleanupScope.isCurrent()).toBe(true);
+				expect(sessionRef.current?.preview?.cleanupScope?.assetId).toBe(
+					session.asset.id,
+				);
+			});
+		},
+	);
 
 	it("ignores an old import command while a newer Media asset is ready", async () => {
 		const inspect = vi.fn(async () => supportedInspection);
@@ -155,61 +160,6 @@ describe("useSingleAssetEditingSession", () => {
 			asset: { label: "keep.mp4" },
 			status: "ready",
 		});
-	});
-
-	it("ignores stale failed Media asset analysis after a newer Media asset is ready", async () => {
-		const inspections: Deferred<LocalMediaAssetInspection>[] = [];
-		const sessionRef: { current: SingleAssetEditingSession | null } = {
-			current: null,
-		};
-
-		render(
-			<SingleAssetEditingSessionProbe
-				inspectLocalAsset={() => {
-					const deferred = createDeferred<LocalMediaAssetInspection>();
-					inspections.push(deferred);
-
-					return deferred.promise;
-				}}
-				sessionRef={sessionRef}
-			/>,
-		);
-
-		let firstImport: Promise<void> | undefined;
-		let secondImport: Promise<void> | undefined;
-		act(() => {
-			firstImport = sessionRef.current?.commands.importLocalFile(
-				new File(["first video"], "first.mp4", { type: "video/mp4" }),
-			);
-			secondImport = sessionRef.current?.commands.importLocalFile(
-				new File(["second video"], "second.mp4", { type: "video/mp4" }),
-			);
-		});
-
-		await waitFor(() => {
-			expect(inspections).toHaveLength(2);
-		});
-		await act(async () => {
-			inspections[1]?.resolve(supportedInspection);
-			await secondImport;
-		});
-
-		const readyAssetId = sessionRef.current?.preview?.cleanupScope?.assetId;
-		await act(async () => {
-			inspections[0]?.reject(new Error("First analysis failed late."));
-			await firstImport;
-		});
-
-		expect(sessionRef.current?.session).toMatchObject({
-			asset: { label: "second.mp4" },
-			status: "ready",
-		});
-		expect(sessionRef.current?.preview?.source).toMatchObject({
-			name: "second.mp4",
-		});
-		expect(sessionRef.current?.preview?.cleanupScope?.assetId).toBe(
-			readyAssetId,
-		);
 	});
 
 	it("aborts pending Media asset analysis and suppresses its completion after unmount", async () => {
@@ -248,7 +198,7 @@ describe("useSingleAssetEditingSession", () => {
 		expect(sessionRef.current?.session.status).toBe("loading");
 	});
 
-	it("keeps rejected decisions deliverable and invalidates accepted changes before React renders", async () => {
+	it("keeps rejected or no-op decisions deliverable and invalidates generated media on accepted audio or output-settings edits", async () => {
 		const deliverGeneratedMedia = vi.fn(() => true);
 		const sessionRef: { current: SingleAssetEditingSession | null } = {
 			current: null,
@@ -267,69 +217,17 @@ describe("useSingleAssetEditingSession", () => {
 		await act(async () => {
 			const commands = sessionRef.current?.commands;
 			const exportJob = commands?.startDefaultExport();
+			// Output settings cannot change while an export is in flight.
 			expect(commands?.applyOutputSettings(downscaledOutputSettings())).toBe(
 				false,
 			);
 			await exportJob;
 		});
-		const generatedMedia = readGeneratedMedia(sessionRef.current);
-		const commands = sessionRef.current?.commands;
-		act(() => {
-			commands?.setAudioTrackIncluded("unknown-track", false);
-			commands?.applyOutputSettings(createDefaultOutputSettings());
-			commands?.downloadGeneratedMedia(generatedMedia);
-		});
-		expect(deliverGeneratedMedia).toHaveBeenCalledTimes(1);
-		act(() => {
-			commands?.setAudioTrackIncluded("audio-1", false);
-			commands?.downloadGeneratedMedia(generatedMedia);
-		});
-		expect(deliverGeneratedMedia).toHaveBeenCalledTimes(1);
-		expect(sessionRef.current?.session).toMatchObject({
-			export: { status: "reviewing" },
-		});
-	});
 
-	it("invalidates retained Generated media blobs when changed Output settings are applied", async () => {
-		const generatedBlob = new Blob(["generated media"], { type: "video/mp4" });
-		const deliverGeneratedMedia = vi.fn(() => true);
-		const sessionRef: { current: SingleAssetEditingSession | null } = {
-			current: null,
-		};
-
-		render(
-			<SingleAssetEditingSessionProbe
-				deliverGeneratedMedia={deliverGeneratedMedia}
-				generatedBlob={generatedBlob}
-				sessionRef={sessionRef}
-			/>,
-		);
-
-		await act(async () => {
-			await sessionRef.current?.commands.importLocalFile(
-				new File(["video"], "clip.mp4", { type: "video/mp4" }),
-			);
-		});
-		await waitFor(() => {
-			expect(sessionRef.current?.session.status).toBe("ready");
-		});
-
-		await act(async () => {
-			await sessionRef.current?.commands.startDefaultExport();
-		});
-		await waitFor(() => {
-			const session = sessionRef.current?.session;
-			expect(session?.status).toBe("ready");
-			if (session?.status !== "ready") {
-				return;
-			}
-			expect(session.export.status).toBe("succeeded");
-		});
-
-		const generatedMedia = readGeneratedMedia(sessionRef.current);
-
+		const firstMedia = readGeneratedMedia(sessionRef.current);
 		act(() => {
 			const commands = sessionRef.current?.commands;
+			commands?.setAudioTrackIncluded("unknown-track", false);
 			expect(
 				commands?.applyOutputSettings({
 					...createDefaultOutputSettings(),
@@ -339,30 +237,38 @@ describe("useSingleAssetEditingSession", () => {
 			expect(commands?.applyOutputSettings(createDefaultOutputSettings())).toBe(
 				true,
 			);
-			sessionRef.current?.commands.downloadGeneratedMedia(generatedMedia);
+			commands?.downloadGeneratedMedia(firstMedia);
 		});
 		expect(deliverGeneratedMedia).toHaveBeenCalledTimes(1);
 
+		// Accepted audio mix change invalidates immediately before React re-renders.
 		act(() => {
-			sessionRef.current?.commands.applyOutputSettings(
-				downscaledOutputSettings(),
-			);
+			sessionRef.current?.commands.setAudioTrackIncluded("audio-1", false);
+			sessionRef.current?.commands.downloadGeneratedMedia(firstMedia);
 		});
-		await waitFor(() => {
-			const session = sessionRef.current?.session;
-			expect(session?.status).toBe("ready");
-			if (session?.status !== "ready") {
-				return;
-			}
-			expect(session.outputSettings).toEqual(downscaledOutputSettings());
-			expect(session.export.status).toBe("reviewing");
-		});
-
-		act(() => {
-			sessionRef.current?.commands.downloadGeneratedMedia(generatedMedia);
-		});
-
 		expect(deliverGeneratedMedia).toHaveBeenCalledTimes(1);
+		expect(sessionRef.current?.session).toMatchObject({
+			export: { status: "reviewing" },
+		});
+
+		// Re-export and verify changed output settings also invalidate the retained blob.
+		await act(async () => {
+			await sessionRef.current?.commands.startDefaultExport();
+		});
+		const secondMedia = readGeneratedMedia(sessionRef.current);
+		act(() => {
+			expect(
+				sessionRef.current?.commands.applyOutputSettings(
+					downscaledOutputSettings(),
+				),
+			).toBe(true);
+			sessionRef.current?.commands.downloadGeneratedMedia(secondMedia);
+		});
+		expect(deliverGeneratedMedia).toHaveBeenCalledTimes(1);
+		expect(sessionRef.current?.session).toMatchObject({
+			export: { status: "reviewing" },
+			outputSettings: downscaledOutputSettings(),
+		});
 	});
 
 	it("releases a replaced artifact and only delivers the current result after an acknowledged handoff", async () => {

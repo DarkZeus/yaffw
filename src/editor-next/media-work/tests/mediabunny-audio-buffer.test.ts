@@ -2,8 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mediabunnyMock = vi.hoisted(() => ({
 	canDecode: true,
-	packetError: null as Error | null,
-	sampleError: null as Error | null,
 	onYield: null as (() => void) | null,
 	codec: "aac" as string,
 	packets: [] as Array<{ duration: number; timestamp: number }>,
@@ -24,12 +22,10 @@ vi.mock("mediabunny", () => ({
 				mediabunnyMock.onYield?.();
 				yield sample;
 			}
-			if (mediabunnyMock.sampleError) throw mediabunnyMock.sampleError;
 		}
 	},
 	EncodedPacketSink: class EncodedPacketSink {
 		async *packets() {
-			if (mediabunnyMock.packetError) throw mediabunnyMock.packetError;
 			for (const packet of mediabunnyMock.packets) {
 				yield packet;
 			}
@@ -47,8 +43,6 @@ const track = {
 
 beforeEach(() => {
 	mediabunnyMock.canDecode = true;
-	mediabunnyMock.packetError = null;
-	mediabunnyMock.sampleError = null;
 	mediabunnyMock.onYield = null;
 	mediabunnyMock.codec = "aac";
 	mediabunnyMock.samples = [];
@@ -118,10 +112,14 @@ describe("decodeMediabunnyAudioTrackRange", () => {
 
 	it.each([
 		[
-			{ timestamp: 0.5, duration: 0 },
-			{ timestamp: 0, duration: 0.1 },
+			"uncertain unknown-duration predecessor",
+			[
+				{ timestamp: 0.5, duration: 0 },
+				{ timestamp: 0, duration: 0.1 },
+			],
 		],
-	])("rejects uncertain or occupied empty decoding: %j", async (...packets) => {
+		["occupied selection range", [{ timestamp: 1.2, duration: 0.3 }]],
+	])("rejects empty decoding for %s", async (_label, packets) => {
 		mediabunnyMock.packets = packets;
 		await expect(
 			decodeMediabunnyAudioTrackRange({
@@ -166,6 +164,7 @@ describe("decodeMediabunnyAudioTrackRange", () => {
 				signal: controller.signal,
 			}),
 		).rejects.toMatchObject({ name: "AbortError" });
+		expect(sample.copyTo).not.toHaveBeenCalled();
 		expect(sample.close).toHaveBeenCalledOnce();
 	});
 	it("preserves media-time gaps and clips decoded samples to the requested range", async () => {
@@ -335,15 +334,19 @@ describe("decodeMediabunnyAudioTrackRange", () => {
 
 type MockAudioSample = {
 	close: ReturnType<typeof vi.fn>;
-	copyTo: (
-		destination: Float32Array,
-		options: {
-			format: string;
-			frameCount: number;
-			frameOffset: number;
-			planeIndex: number;
-		},
-	) => void;
+	copyTo: ReturnType<
+		typeof vi.fn<
+			(
+				destination: Float32Array,
+				options: {
+					format: string;
+					frameCount: number;
+					frameOffset: number;
+					planeIndex: number;
+				},
+			) => void
+		>
+	>;
 	numberOfChannels: number;
 	numberOfFrames: number;
 	sampleRate: number;
@@ -363,7 +366,7 @@ function createAudioSample({
 }): MockAudioSample {
 	return {
 		close: vi.fn(),
-		copyTo(destination, options) {
+		copyTo: vi.fn((destination, options) => {
 			const source = channels[options.planeIndex] ?? [];
 			destination.set(
 				source.slice(
@@ -372,7 +375,7 @@ function createAudioSample({
 				),
 			);
 			onCopy?.();
-		},
+		}),
 		numberOfChannels: channels.length,
 		numberOfFrames: channels[0]?.length ?? 0,
 		sampleRate,

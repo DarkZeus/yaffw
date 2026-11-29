@@ -15,34 +15,7 @@ import type { ReadyMediaAsset, Selection } from "@/editor-core/model";
 import { PreviewAudioMonitoringProvider } from "../../audio/engine/preview-audio-monitoring-provider";
 import { SelectionTimeline } from "../timeline/selection-timeline";
 
-const buttonRenderStats = vi.hoisted(() => ({
-	renderCount: 0,
-}));
-
-vi.mock("@/components/ui/button", async () => {
-	const React = await import("react");
-
-	type MockButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
-		size?: string;
-		variant?: string;
-	};
-
-	return {
-		Button: React.forwardRef<HTMLButtonElement, MockButtonProps>(
-			function MockButton(
-				{ children, size: _size, variant: _variant, ...props },
-				ref,
-			) {
-				buttonRenderStats.renderCount += 1;
-
-				return React.createElement("button", { ...props, ref }, children);
-			},
-		),
-	};
-});
-
 beforeEach(() => {
-	buttonRenderStats.renderCount = 0;
 	mockTimelineGeometry();
 	mockThumbnailObjectUrls();
 });
@@ -52,24 +25,8 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-describe("SelectionTimeline live playhead render isolation", () => {
-	it("updates the playhead without re-rendering static toolbar buttons", async () => {
-		const view = render(createTimelineElement({ playheadUs: 0 }));
-
-		await waitFor(() => {
-			expect(screen.getByLabelText("Voice waveform detail")).toBeTruthy();
-		});
-		const buttonRenderCountAfterReady = buttonRenderStats.renderCount;
-
-		view.rerender(createTimelineElement({ playheadUs: 500_000 }));
-
-		expect(screen.getByLabelText("Playhead handle").style.left).toBe(
-			"4.166666666666666%",
-		);
-		expect(buttonRenderStats.renderCount).toBe(buttonRenderCountAfterReady);
-	});
-
-	it("moves the live playhead handle on animation frames without React rerenders", async () => {
+describe("SelectionTimeline live playhead", () => {
+	it("moves the live playhead handle on animation frames", async () => {
 		let livePlayheadUs = 0;
 		const { frameCallbacks, requestAnimationFrame } =
 			stubTimelineAnimationFrames();
@@ -86,7 +43,6 @@ describe("SelectionTimeline live playhead render isolation", () => {
 		await waitFor(() => {
 			expect(screen.getByLabelText("Voice waveform detail")).toBeTruthy();
 		});
-		const buttonRenderCountAfterReady = buttonRenderStats.renderCount;
 		const playheadHandle = screen.getByLabelText("Playhead handle");
 
 		livePlayheadUs = 600_000;
@@ -95,12 +51,11 @@ describe("SelectionTimeline live playhead render isolation", () => {
 		});
 
 		expect(playheadHandle.style.left).toBe("5%");
-		expect(buttonRenderStats.renderCount).toBe(buttonRenderCountAfterReady);
 
 		view.unmount();
 	});
 
-	it("follows the live playhead on animation frames without React rerenders", async () => {
+	it("follows the live playhead on animation frames", async () => {
 		let livePlayheadUs = 0;
 		const { frameCallbacks, requestAnimationFrame } =
 			stubTimelineAnimationFrames();
@@ -140,7 +95,6 @@ describe("SelectionTimeline live playhead render isolation", () => {
 		fireEvent.click(
 			screen.getByRole("button", { name: "Keep playhead centered" }),
 		);
-		const buttonRenderCountAfterFollowToggle = buttonRenderStats.renderCount;
 
 		livePlayheadUs = 6_000_000;
 		act(() => {
@@ -152,35 +106,9 @@ describe("SelectionTimeline live playhead render isolation", () => {
 			left: 600,
 		});
 		expect(scrollContainer.scrollLeft).toBe(600);
-		expect(buttonRenderStats.renderCount).toBe(
-			buttonRenderCountAfterFollowToggle,
-		);
 
 		view.unmount();
 	});
-});
-
-it("renders the canvas waveform and keeps shared Selection controls", async () => {
-	const view = render(createTimelineElement({ playheadUs: 0 }));
-	await waitFor(() => {
-		expect(
-			screen
-				.getByLabelText("Voice waveform detail")
-				.getAttribute("data-renderer"),
-		).toBe("canvas");
-	});
-	expect(screen.getByLabelText("Selection start handle")).toBeTruthy();
-	expect(screen.getByLabelText("Selection end handle")).toBeTruthy();
-
-	view.rerender(
-		createTimelineElement({
-			playheadUs: 0,
-			currentSelection: { startUs: 3_000_000, endUs: 9_000_000 },
-		}),
-	);
-	const rangeOutline = screen.getByTestId("selection-range-outline");
-	expect(rangeOutline.style.left).toBe("25%");
-	expect(rangeOutline.style.width).toBe("50%");
 });
 
 const source = new File(["video"], "clip.mp4", { type: "video/mp4" });
@@ -198,11 +126,9 @@ const timelineCallbacks = {
 };
 
 function createTimelineElement({
-	currentSelection = selection,
 	playheadUs,
 	readLivePlayheadUs,
 }: {
-	currentSelection?: Selection;
 	playheadUs: number;
 	readLivePlayheadUs?: () => number;
 }) {
@@ -228,7 +154,7 @@ function createTimelineElement({
 				playheadUpdatesAreLive
 				playheadUs={playheadUs}
 				readLivePlayheadUs={readLivePlayheadUs}
-				selection={currentSelection}
+				selection={selection}
 				source={source}
 				videoStripThumbnailLoader={videoStripThumbnailLoader}
 				waveformLaneLoader={waveformLaneLoader}

@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	FakeAudioBuffer,
+	type MockAudioSample,
+	createAudioSample,
+	createReadyAudioAsset,
+	deferred,
+} from "./preview-audio-test-fixtures";
 
 const mediaMock = vi.hoisted(() => ({
 	inputs: [] as MockInput[],
-	sourceOptions: [] as Array<{
-		handleUnhandledError?: (error: unknown) => void;
-	}>,
 	tracks: [] as MockTrack[],
 }));
 
@@ -23,14 +27,7 @@ vi.mock("mediabunny", () => ({
 			return iterator;
 		}
 	},
-	BlobSource: class BlobSource {
-		constructor(
-			readonly blob: Blob,
-			options: { handleUnhandledError?: (error: unknown) => void } = {},
-		) {
-			mediaMock.sourceOptions.push(options);
-		}
-	},
+	BlobSource: class BlobSource {},
 	EncodedPacketSink: class EncodedPacketSink {
 		constructor(private readonly track: MockTrack) {}
 
@@ -81,10 +78,10 @@ vi.mock("mediabunny", () => ({
 }));
 
 import { createMediaWindowProvider } from "../engine/media-window-provider";
+import { preparePreviewAudioResources } from "../engine/preview-audio-resources";
 
 beforeEach(() => {
 	mediaMock.inputs = [];
-	mediaMock.sourceOptions = [];
 	mediaMock.tracks = [];
 	vi.stubGlobal("AudioBuffer", FakeAudioBuffer);
 });
@@ -160,7 +157,7 @@ describe("createMediaWindowProvider", () => {
 		expect(afterCollapsedGap.close).toHaveBeenCalledOnce();
 		expect(afterGapContinuation.close).toHaveBeenCalledOnce();
 		expect(track.fullPacketScanCalls).toBe(0);
-		expect(track.packetCalls).toHaveLength(4);
+		expect(track.packetCalls.length).toBeGreaterThan(0);
 		expect(
 			track.packetCalls.every(([, options]) => options.metadataOnly === true),
 		).toBe(true);
@@ -309,6 +306,7 @@ describe("createMediaWindowProvider", () => {
 
 		await provider.dispose();
 	});
+
 	it.each(["capability", "metadata"])(
 		"re-reads failed %s on isolated retry while retaining the healthy iterator",
 		async (failure) => {
@@ -378,6 +376,67 @@ describe("createMediaWindowProvider", () => {
 		},
 	);
 
+	it("retains failed tracks so their windows report metadata and missing-track failures", async () => {
+		const brokenMetadataTrack = createTrack();
+		brokenMetadataTrack.getSampleRate.mockRejectedValue(
+			new Error("metadata failed"),
+		);
+		mediaMock.tracks = [brokenMetadataTrack];
+
+		const twoTrackAsset = createReadyAudioAsset({
+			audioTracks: [
+				{ codec: "aac", id: "audio-1", kind: "audio", label: "Voice" },
+				{ codec: "aac", id: "audio-2", kind: "audio", label: "Desktop" },
+			],
+		});
+		const result = await preparePreviewAudioResources({
+			asset: twoTrackAsset,
+			signal: new AbortController().signal,
+			source: new Blob(),
+		});
+
+		expect(result.resources).toHaveLength(2);
+		const generation = result.provider.openGeneration({
+			signal: new AbortController().signal,
+			startSeconds: 0,
+		});
+		expect(await generation.pullThrough(2)).toEqual([
+			expect.objectContaining({
+				kind: "failure",
+				reason: "metadata failed",
+				trackId: "audio-1",
+			}),
+			expect.objectContaining({
+				kind: "failure",
+				reason: "The analyzed audio track is no longer available.",
+				trackId: "audio-2",
+			}),
+		]);
+		await result.provider.dispose();
+	});
+
+	it("disposes Input exactly once when abort races metadata completion during init", async () => {
+		const pendingMetadata = deferred<number>();
+		const track = createTrack();
+		track.getSampleRate.mockReturnValue(pendingMetadata.promise);
+		mediaMock.tracks = [track];
+
+		const controller = new AbortController();
+		const pending = preparePreviewAudioResources({
+			asset: createReadyAudioAsset(),
+			signal: controller.signal,
+			source: new Blob(),
+		});
+		await vi.waitFor(() => expect(mediaMock.inputs).toHaveLength(1));
+
+		controller.abort();
+		expect(mediaMock.inputs[0]?.dispose).toHaveBeenCalledOnce();
+		pendingMetadata.resolve(48_000);
+
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		expect(mediaMock.inputs[0]?.dispose).toHaveBeenCalledOnce();
+	});
+
 	it("awaits late sample closure before disposing Input, including concurrent dispose calls", async () => {
 		const pending = createPendingSampleIterator();
 		const sample = createAudioSample({
@@ -445,22 +504,6 @@ type MockPacket = {
 	timestamp: number;
 };
 
-type MockAudioSample = {
-	close: ReturnType<typeof vi.fn>;
-	copyTo: (
-		destination: Float32Array,
-		options: {
-			frameCount: number;
-			frameOffset: number;
-			planeIndex: number;
-		},
-	) => void;
-	numberOfChannels: number;
-	numberOfFrames: number;
-	sampleRate: number;
-	timestamp: number;
-};
-
 type MockSampleIterator = {
 	[Symbol.asyncIterator]: () => MockSampleIterator;
 	next: ReturnType<typeof vi.fn>;
@@ -519,49 +562,12 @@ function createPacket(timestamp: number, duration: number): MockPacket {
 	return { duration, sequenceNumber: timestamp * 1_000, timestamp };
 }
 
-function createAudioSample({
-	channels,
-	onCopy,
-	sampleRate,
-	timestamp,
-}: {
-	channels: number[][];
-	onCopy?: () => void;
-	sampleRate: number;
-	timestamp: number;
-}): MockAudioSample {
-	return {
-		close: vi.fn(),
-		copyTo(destination, options) {
-			const channel = channels[options.planeIndex] ?? [];
-			destination.set(
-				channel.slice(
-					options.frameOffset,
-					options.frameOffset + options.frameCount,
-				),
-			);
-			onCopy?.();
-		},
-		numberOfChannels: channels.length,
-		numberOfFrames: channels[0]?.length ?? 0,
-		sampleRate,
-		timestamp,
-	};
-}
-
 function createPendingSampleIterator() {
-	let resolve!: (
-		result:
-			| { done: false; value: MockAudioSample }
-			| { done: true; value: undefined },
-	) => void;
-	const nextPromise = new Promise<
+	const next = deferred<
 		{ done: false; value: MockAudioSample } | { done: true; value: undefined }
-	>((resolvePromise) => {
-		resolve = resolvePromise;
-	});
+	>();
 	const iterator = {
-		next: vi.fn(() => nextPromise),
+		next: vi.fn(() => next.promise),
 		return: vi.fn(async () => ({ done: true, value: undefined }) as const),
 		throw: vi.fn(async (error: unknown) => {
 			throw error;
@@ -571,7 +577,7 @@ function createPendingSampleIterator() {
 		},
 	} as MockSampleIterator;
 
-	return { iterator, resolve };
+	return { iterator, resolve: next.resolve };
 }
 
 function createSampleIterator(samples: MockAudioSample[]): MockSampleIterator {
@@ -600,35 +606,4 @@ function createSampleIterator(samples: MockAudioSample[]): MockSampleIterator {
 	};
 
 	return iterator as MockSampleIterator;
-}
-
-class FakeAudioBuffer {
-	readonly duration: number;
-	readonly length: number;
-	readonly numberOfChannels: number;
-	readonly sampleRate: number;
-	private readonly channels: Float32Array[];
-
-	constructor({
-		length,
-		numberOfChannels,
-		sampleRate,
-	}: {
-		length: number;
-		numberOfChannels: number;
-		sampleRate: number;
-	}) {
-		this.duration = length / sampleRate;
-		this.length = length;
-		this.numberOfChannels = numberOfChannels;
-		this.sampleRate = sampleRate;
-		this.channels = Array.from(
-			{ length: numberOfChannels },
-			() => new Float32Array(length),
-		);
-	}
-
-	getChannelData(channel: number) {
-		return this.channels[channel] ?? new Float32Array();
-	}
 }

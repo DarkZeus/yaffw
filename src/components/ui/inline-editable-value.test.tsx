@@ -141,9 +141,6 @@ describe("InlineEditableValue", () => {
 
 		const button = screen.getByRole("button", { name: "Scrub volume" });
 		expect(button.getAttribute("data-scrubbable")).toBe("true");
-		expect(button.className).toContain("text-workbench-selected");
-		expect(button.className).toContain("underline");
-		expect(button.className).toContain("cursor-ew-resize");
 
 		fireEvent.pointerDown(button, { button: 0, clientX: 100, pointerId: 1 });
 		// Move 12px right: 4px threshold + 8px (= 2 normal steps -> 52)

@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { createScheduledWindowEngine } from "../engine/scheduled-window-engine";
 import {
-	type ScheduledWindowAudioContextLike,
-	createScheduledWindowEngine,
-} from "../engine/scheduled-window-engine";
+	FakeAudioBuffer,
+	createAudioContextSpy,
+} from "./preview-audio-test-fixtures";
 
 describe("createScheduledWindowEngine", () => {
 	it("counts playable PCM, established silence, and explicit failure before allowing degraded playback", async () => {
@@ -156,6 +157,100 @@ describe("createScheduledWindowEngine", () => {
 		expect(engine.tick().reachedEnd).toBe(true);
 		await engine.destroy();
 	});
+
+	it("clips scheduled sources at the playback end boundary and omits chunks past it", async () => {
+		const context = createAudioContextSpy();
+		const engine = createScheduledWindowEngine({
+			createAudioContext: () => context,
+			durationSeconds: 10,
+			horizonSeconds: 2,
+			lowWaterSeconds: 1,
+			trackDestination: () => context.destination,
+			trackIds: ["audio-1"],
+		});
+		engine.beginGeneration({ generationId: 1, startSeconds: 0 });
+		engine.applyTrackStates({
+			generationId: 1,
+			tracks: [
+				playableTrack("audio-1", 0, 0.6, [
+					chunk(0, 0.2),
+					chunk(0.2, 0.4),
+					chunk(0.4, 0.6),
+				]),
+			],
+		});
+		engine.setPlaybackEnd(0.35);
+		engine.play();
+
+		expect(context.createdSources).toHaveLength(2);
+		expect(context.createdSources[0]?.start).toHaveBeenCalledExactlyOnceWith(
+			0,
+			0,
+		);
+		expect(context.createdSources[1]?.start).toHaveBeenCalledExactlyOnceWith(
+			0.2,
+			0,
+			expect.closeTo(0.15, 6),
+		);
+
+		// Starting inside the clipped boundary chunk computes both offset and clipped duration.
+		engine.pause();
+		expect(engine.seekInWindow(0.25)).toBe(true);
+		const sourcesBeforeResume = context.createdSources.length;
+		engine.play();
+		const resumedSources = context.createdSources.slice(sourcesBeforeResume);
+		expect(resumedSources).toHaveLength(1);
+		expect(resumedSources[0]?.start).toHaveBeenCalledExactlyOnceWith(
+			0,
+			expect.closeTo(0.05, 6),
+			expect.closeTo(0.1, 6),
+		);
+
+		await engine.destroy();
+	});
+
+	it("appends adjacent publications without stopping prior sources, and replaces overlapping ranges", async () => {
+		const context = createAudioContextSpy();
+		const engine = createScheduledWindowEngine({
+			createAudioContext: () => context,
+			durationSeconds: 10,
+			horizonSeconds: 2,
+			lowWaterSeconds: 1,
+			trackDestination: () => context.destination,
+			trackIds: ["audio-1"],
+		});
+		engine.beginGeneration({ generationId: 1, startSeconds: 0 });
+		engine.applyTrackStates({
+			generationId: 1,
+			tracks: [playableTrack("audio-1", 0, 1, [chunk(0, 1.001)])],
+		});
+		engine.play();
+		const firstSource = context.createdSources[0];
+
+		// Adjacent publication (startSeconds === coverageEndSeconds) appends even if the
+		// previous chunk's sample-rounded PCM edge slightly extends past 1.0s.
+		engine.applyTrackStates({
+			generationId: 1,
+			tracks: [playableTrack("audio-1", 1, 2, [chunk(1, 2)])],
+		});
+		expect(firstSource?.stop).not.toHaveBeenCalled();
+		expect(context.createdSources).toHaveLength(2);
+		const secondSource = context.createdSources[1];
+
+		// Overlapping publication (startSeconds < coverageEndSeconds) stops and replaces only
+		// the overlapping chunk while leaving earlier non-overlapping chunks untouched.
+		engine.applyTrackStates({
+			generationId: 1,
+			tracks: [playableTrack("audio-1", 1.2, 2.2, [chunk(1.2, 2.2)])],
+		});
+		expect(firstSource?.stop).not.toHaveBeenCalled();
+		expect(secondSource?.stop).toHaveBeenCalledOnce();
+		expect(secondSource?.buffer).toBeNull();
+		expect(context.createdSources).toHaveLength(3);
+		expect(context.createdSources[2]?.start).toHaveBeenCalledWith(1.2, 0);
+
+		await engine.destroy();
+	});
 });
 
 function playableTrack(
@@ -175,56 +270,12 @@ function playableTrack(
 
 function chunk(startSeconds: number, endSeconds: number) {
 	return {
-		audioBuffer: createAudioBuffer(endSeconds - startSeconds),
+		audioBuffer: new FakeAudioBuffer({
+			length: Math.round((endSeconds - startSeconds) * 48_000),
+			numberOfChannels: 2,
+			sampleRate: 48_000,
+		}) as unknown as AudioBuffer,
 		endSeconds,
 		startSeconds,
 	};
-}
-
-function createAudioBuffer(duration: number): AudioBuffer {
-	const sampleRate = 48_000;
-	const numberOfChannels = 2;
-	return {
-		duration,
-		length: duration * sampleRate,
-		numberOfChannels,
-		sampleRate,
-	} as AudioBuffer;
-}
-
-function createAudioContextSpy() {
-	const context = {
-		close: vi.fn(),
-		createBufferSource: vi.fn(() => {
-			const source = {
-				buffer: null as AudioBuffer | null,
-				connect: vi.fn(),
-				disconnect: vi.fn(),
-				emitEnded() {
-					source.onended?.();
-				},
-				onended: null as (() => void) | null,
-				playbackRate: { value: 1 },
-				start: vi.fn(),
-				stop: vi.fn(),
-			};
-			context.createdSources.push(source);
-			return source;
-		}),
-		createdSources: [] as Array<{
-			buffer: AudioBuffer | null;
-			connect: ReturnType<typeof vi.fn>;
-			disconnect: ReturnType<typeof vi.fn>;
-			emitEnded: () => void;
-			onended: (() => void) | null;
-			playbackRate: { value: number };
-			start: ReturnType<typeof vi.fn>;
-			stop: ReturnType<typeof vi.fn>;
-		}>,
-		currentTime: 0,
-		destination: { connect: vi.fn(), disconnect: vi.fn() },
-		resume: vi.fn(),
-	};
-
-	return context satisfies ScheduledWindowAudioContextLike & typeof context;
 }

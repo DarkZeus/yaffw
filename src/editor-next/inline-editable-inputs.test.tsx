@@ -100,8 +100,9 @@ describe("Cut workbench inline editable inputs", () => {
 		expect(onVolumeChange).toHaveBeenLastCalledWith("audio-1", 100);
 	});
 
-	it("edits Playhead timecode inline in both PreviewViewerRegion header and PreviewVideoSkin", () => {
+	it("edits and scrubs Playhead timecode in PreviewViewerRegion header and PreviewVideoSkin", () => {
 		const asset = createTestAsset();
+		const onPreviewSeek = vi.fn();
 		const onSeek = vi.fn();
 		const fullscreenRef = createRef<HTMLDivElement>();
 
@@ -119,6 +120,7 @@ describe("Cut workbench inline editable inputs", () => {
 				onNativePlaying={vi.fn()}
 				onNativeSeeked={vi.fn()}
 				onNativeWaiting={vi.fn()}
+				onPlayheadPreviewRequested={onPreviewSeek}
 				onPlayheadSeekRequested={onSeek}
 				onRequestFullscreen={vi.fn()}
 				onSyncPlayhead={vi.fn()}
@@ -148,6 +150,22 @@ describe("Cut workbench inline editable inputs", () => {
 		fireEvent.change(skinInput, { target: { value: "15" } });
 		fireEvent.keyDown(skinInput, { key: "Enter" });
 		expect(onSeek).toHaveBeenNthCalledWith(2, 10_000_000);
+
+		onSeek.mockClear();
+		const playheadButton = screen.getByRole("button", {
+			name: "Preview playhead time",
+		});
+		fireEvent.pointerDown(playheadButton, {
+			button: 0,
+			clientX: 200,
+			pointerId: 1,
+		});
+		fireEvent.pointerMove(playheadButton, { clientX: 208, pointerId: 1 });
+		expect(onPreviewSeek).toHaveBeenCalledWith(2_100_000);
+		expect(onSeek).not.toHaveBeenCalled();
+
+		fireEvent.pointerUp(playheadButton, { clientX: 208, pointerId: 1 });
+		expect(onSeek).toHaveBeenCalledWith(2_100_000);
 	});
 
 	it("edits Selection Start, End, and Duration inline in MediaAssetContextPanel", () => {
@@ -243,62 +261,5 @@ describe("Cut workbench inline editable inputs", () => {
 			startUs: 6_000_000,
 			endUs: 10_000_000,
 		});
-	});
-
-	it("scrubs Playhead live via onPreviewSeek during drag and commits on pointerup", () => {
-		const asset = createTestAsset();
-		const onPreviewSeek = vi.fn();
-		const onSeek = vi.fn();
-
-		render(
-			<PreviewViewerRegion
-				asset={asset}
-				canFullscreen={false}
-				fullscreenRef={createRef<HTMLDivElement>()}
-				getPlayheadUs={() => 2_000_000}
-				isPlaying={false}
-				mediaMuted
-				onEnded={vi.fn()}
-				onNativePause={vi.fn()}
-				onNativePlay={vi.fn()}
-				onNativePlaying={vi.fn()}
-				onNativeSeeked={vi.fn()}
-				onNativeWaiting={vi.fn()}
-				onPlayheadPreviewRequested={onPreviewSeek}
-				onPlayheadSeekRequested={onSeek}
-				onRequestFullscreen={vi.fn()}
-				onSyncPlayhead={vi.fn()}
-				playbackRate={1}
-				previewUrl=""
-				scrubCanvasRef={createRef<HTMLCanvasElement>()}
-				scrubFrameVisible={false}
-				subscribePlayheadUs={() => () => {}}
-				videoRef={createRef<HTMLVideoElement>()}
-			/>,
-		);
-
-		const playheadButton = screen.getByRole("button", {
-			name: "Preview playhead time",
-		});
-		fireEvent.pointerDown(playheadButton, {
-			button: 0,
-			clientX: 200,
-			pointerId: 1,
-		});
-		// 4px threshold + 4px = +100_000us (normal step)
-		fireEvent.pointerMove(playheadButton, { clientX: 208, pointerId: 1 });
-		expect(onPreviewSeek).toHaveBeenLastCalledWith(2_100_000);
-		expect(onSeek).not.toHaveBeenCalled();
-
-		// Shift +4px = +1_000_000us -> 3_100_000us
-		fireEvent.pointerMove(playheadButton, {
-			clientX: 212,
-			pointerId: 1,
-			shiftKey: true,
-		});
-		expect(onPreviewSeek).toHaveBeenLastCalledWith(3_100_000);
-
-		fireEvent.pointerUp(playheadButton, { clientX: 212, pointerId: 1 });
-		expect(onSeek).toHaveBeenCalledWith(3_100_000);
 	});
 });

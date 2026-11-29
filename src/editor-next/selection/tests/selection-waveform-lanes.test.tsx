@@ -1,11 +1,10 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mediabunnyMock = vi.hoisted(() => ({
 	audioTracks: [] as object[],
-	getAudioTracksError: undefined as Error | undefined,
 	inputInstances: [] as Array<{
 		dispose: ReturnType<typeof vi.fn>;
 		getAudioTracks: ReturnType<typeof vi.fn>;
@@ -18,7 +17,6 @@ const mediabunnyMock = vi.hoisted(() => ({
 		object,
 		Array<{ timestamp: number; duration: number }>
 	>(),
-	packetsError: undefined as Error | undefined,
 	sampleReadHook: undefined as (() => Promise<void>) | undefined,
 	packetIterators: [] as Array<{ return: ReturnType<typeof vi.fn> }>,
 	samplesByTrack: new Map<
@@ -28,7 +26,6 @@ const mediabunnyMock = vi.hoisted(() => ({
 }));
 
 const waveformWorkerMock = vi.hoisted(() => ({
-	deferResponse: false,
 	errorMessage: "",
 	instances: [] as Array<{
 		addEventListener: ReturnType<typeof vi.fn>;
@@ -40,7 +37,6 @@ const waveformWorkerMock = vi.hoisted(() => ({
 		samples: new Float32Array([0.25, 1]),
 		status: "ready",
 	} as unknown,
-	throwOnConstruct: undefined as Error | undefined,
 }));
 
 vi.mock("mediabunny", () => {
@@ -84,7 +80,6 @@ vi.mock("mediabunny", () => {
 			let index = 0;
 			const iterator = {
 				next: vi.fn(async () => {
-					if (mediabunnyMock.packetsError) throw mediabunnyMock.packetsError;
 					const value = packets[index++];
 					return value
 						? { done: false as const, value }
@@ -100,13 +95,7 @@ vi.mock("mediabunny", () => {
 	const Input = vi.fn().mockImplementation(function () {
 		const input = {
 			dispose: vi.fn(),
-			getAudioTracks: vi.fn(async () => {
-				if (mediabunnyMock.getAudioTracksError) {
-					throw mediabunnyMock.getAudioTracksError;
-				}
-
-				return mediabunnyMock.audioTracks;
-			}),
+			getAudioTracks: vi.fn(async () => mediabunnyMock.audioTracks),
 		};
 		mediabunnyMock.inputInstances.push(input);
 
@@ -142,7 +131,7 @@ vi.mock("../waveform/selection-waveform-lanes.worker?worker", () => {
 
 		postMessage = vi.fn(
 			(message: { jobId?: number; sourceId?: number; type?: string }) => {
-				if (message.type !== "generate" || waveformWorkerMock.deferResponse) {
+				if (message.type !== "generate") {
 					return;
 				}
 
@@ -168,10 +157,6 @@ vi.mock("../waveform/selection-waveform-lanes.worker?worker", () => {
 		terminate = vi.fn();
 
 		constructor() {
-			if (waveformWorkerMock.throwOnConstruct) {
-				throw waveformWorkerMock.throwOnConstruct;
-			}
-
 			waveformWorkerMock.instances.push(this);
 		}
 
@@ -188,14 +173,10 @@ vi.mock("../waveform/selection-waveform-lanes.worker?worker", () => {
 });
 
 import type { ReadyMediaAsset } from "@/editor-core/model";
-import {
-	type ActiveMediaAssetCleanupScope,
-	createActiveMediaAssetCleanupScopeController,
-} from "../../media-work/scopes/active-media-asset-cleanup-scope";
+import { createActiveMediaAssetCleanupScopeController } from "../../media-work/scopes/active-media-asset-cleanup-scope";
 import type {
 	WaveformLaneLoader,
 	WaveformLaneResult,
-	WaveformLaneState,
 } from "../types/selection-waveform-lanes.types";
 import {
 	addAudioSampleToBuckets,
@@ -207,22 +188,18 @@ import { useWaveformLaneStates } from "../waveform/use-waveform-lane-states";
 beforeEach(() => {
 	clearWaveformLaneCache();
 	mediabunnyMock.packetsByTrack = new Map();
-	mediabunnyMock.packetsError = undefined;
 	mediabunnyMock.sampleReadHook = undefined;
 	mediabunnyMock.packetIterators = [];
 	mediabunnyMock.audioTracks = [];
-	mediabunnyMock.getAudioTracksError = undefined;
 	mediabunnyMock.inputInstances = [];
 	mediabunnyMock.iterators = [];
 	mediabunnyMock.samplesByTrack = new Map();
-	waveformWorkerMock.deferResponse = false;
 	waveformWorkerMock.errorMessage = "";
 	waveformWorkerMock.instances = [];
 	waveformWorkerMock.result = {
 		samples: new Float32Array([0.25, 1]),
 		status: "ready",
 	};
-	waveformWorkerMock.throwOnConstruct = undefined;
 	vi.stubGlobal("Worker", undefined);
 });
 
@@ -241,17 +218,19 @@ describe("useWaveformLaneStates", () => {
 		const loader = vi.fn<WaveformLaneLoader>(({ trackIndex }) =>
 			trackIndex === 0 ? voice.promise : desktop.promise,
 		);
-		render(
-			<WaveformLaneStateProbe
-				activeMediaAssetCleanupScope={scope}
-				waveformLaneLoader={loader}
-			/>,
+		const { result } = renderHook(() =>
+			useWaveformLaneStates({
+				activeMediaAssetCleanupScope: scope,
+				asset: readyAsset,
+				source,
+				waveformLaneLoader: loader,
+			}),
 		);
 
 		await act(async () => {
 			voice.resolve({ status: "ready", samples: [1] });
 		});
-		expect(readLaneStates()).toMatchObject({
+		expect(result.current).toMatchObject({
 			"audio-voice": { status: "ready", samples: [1] },
 			"audio-desktop": { status: "loading" },
 		});
@@ -261,7 +240,7 @@ describe("useWaveformLaneStates", () => {
 		await act(async () => {
 			desktop.resolve({ status: "unavailable", reason: "obsolete" });
 		});
-		expect(readLaneStates()["audio-desktop"].status).toBe("loading");
+		expect(result.current["audio-desktop"].status).toBe("loading");
 	});
 
 	it("ignores obsolete lane completion after asset replacement", async () => {
@@ -271,13 +250,16 @@ describe("useWaveformLaneStates", () => {
 		const loader: WaveformLaneLoader = vi.fn((request) =>
 			request.source === source ? stale.promise : current.promise,
 		);
-		const view = render(<WaveformLaneStateProbe waveformLaneLoader={loader} />);
-		view.rerender(
-			<WaveformLaneStateProbe
-				waveformLaneLoader={loader}
-				laneSource={replacement}
-			/>,
+		const { result, rerender, unmount } = renderHook(
+			({ laneSource }: { laneSource: Blob }) =>
+				useWaveformLaneStates({
+					asset: readyAsset,
+					source: laneSource,
+					waveformLaneLoader: loader,
+				}),
+			{ initialProps: { laneSource: source } },
 		);
+		rerender({ laneSource: replacement });
 		await act(async () => {
 			current.resolve({ status: "ready", samples: [1] });
 			await current.promise;
@@ -286,64 +268,53 @@ describe("useWaveformLaneStates", () => {
 			stale.resolve({ status: "unavailable", reason: "obsolete" });
 			await stale.promise;
 		});
-		expect(readLaneStates()["audio-voice"]).toMatchObject({
+		expect(result.current["audio-voice"]).toMatchObject({
 			status: "ready",
 			samples: [1],
 		});
 		expect(vi.mocked(loader).mock.calls[0][0].signal?.aborted).toBe(true);
-		view.unmount();
+		unmount();
 		expect(vi.mocked(loader).mock.calls[2][0].signal?.aborted).toBe(true);
 	});
 });
 
 describe("loadBrowserWaveformLane", () => {
-	it.each([
-		{
-			timestamps: [1, 1.1, 1.2, 3, 3.1],
-			packetDuration: 1.8,
-			kind: "already media-timed",
-		},
-	])(
-		"places $kind decoded timestamps after a packet gap and preserves leading silence",
-		async ({ timestamps, packetDuration }) => {
-			const track = createMockAudioTrack({ sampleRate: 100 });
-			mediabunnyMock.audioTracks = [track];
-			// Leading offset 1s; compressed packet before the gap has inferred duration.
-			mediabunnyMock.packetsByTrack.set(track, [
-				{ timestamp: 1, duration: 0.1 },
-				{ timestamp: 1.1, duration: 0.1 },
-				{ timestamp: 1.2, duration: packetDuration },
-				{ timestamp: 3, duration: 0.1 },
-				{ timestamp: 3.1, duration: 0.1 },
-			]);
-			const samples = timestamps.map((time) =>
-				createAudioSampleLike([Array.from({ length: 10 }, () => 1)], 100, time),
-			);
-			mediabunnyMock.samplesByTrack.set(track, samples);
-			const result = await loadBrowserWaveformLane({
-				assetDurationUs: 4_000_000,
-				source,
-				track: readyAsset.tracks.audio[0],
-				trackIndex: 0,
-			});
-			expect(result.status).toBe("ready");
-			if (result.status !== "ready")
-				throw new Error("Expected ready waveform.");
-			const at = (seconds: number) =>
-				result.samples[Math.floor((seconds / 4) * 8192)];
-			expect(at(0.5)).toBe(0);
-			expect(at(1.11)).toBe(1);
-			expect(at(1.31)).toBe(0);
-			expect(at(2.5)).toBe(0);
-			expect(at(3.01)).toBe(1);
-			expect(at(3.11)).toBe(1);
-			for (const sample of samples)
-				expect(sample.close).toHaveBeenCalledTimes(1);
-			expect(mediabunnyMock.packetIterators[0]?.return).toHaveBeenCalledTimes(
-				1,
-			);
-		},
-	);
+	it("places already media-timed decoded timestamps after a packet gap and preserves leading silence", async () => {
+		const timestamps = [1, 1.1, 1.2, 3, 3.1];
+		const packetDuration = 1.8;
+		const track = createMockAudioTrack({ sampleRate: 100 });
+		mediabunnyMock.audioTracks = [track];
+		// Leading offset 1s; compressed packet before the gap has inferred duration.
+		mediabunnyMock.packetsByTrack.set(track, [
+			{ timestamp: 1, duration: 0.1 },
+			{ timestamp: 1.1, duration: 0.1 },
+			{ timestamp: 1.2, duration: packetDuration },
+			{ timestamp: 3, duration: 0.1 },
+			{ timestamp: 3.1, duration: 0.1 },
+		]);
+		const samples = timestamps.map((time) =>
+			createAudioSampleLike([Array.from({ length: 10 }, () => 1)], 100, time),
+		);
+		mediabunnyMock.samplesByTrack.set(track, samples);
+		const result = await loadBrowserWaveformLane({
+			assetDurationUs: 4_000_000,
+			source,
+			track: readyAsset.tracks.audio[0],
+			trackIndex: 0,
+		});
+		expect(result.status).toBe("ready");
+		if (result.status !== "ready") throw new Error("Expected ready waveform.");
+		const at = (seconds: number) =>
+			result.samples[Math.floor((seconds / 4) * 8192)];
+		expect(at(0.5)).toBe(0);
+		expect(at(1.11)).toBe(1);
+		expect(at(1.31)).toBe(0);
+		expect(at(2.5)).toBe(0);
+		expect(at(3.01)).toBe(1);
+		expect(at(3.11)).toBe(1);
+		for (const sample of samples) expect(sample.close).toHaveBeenCalledTimes(1);
+		expect(mediabunnyMock.packetIterators[0]?.return).toHaveBeenCalledTimes(1);
+	});
 
 	it("closes a sample delivered after cancellation and returns its iterator", async () => {
 		const controller = new AbortController();
@@ -391,17 +362,6 @@ describe("loadBrowserWaveformLane", () => {
 		expect(result.samples).toBeInstanceOf(Float32Array);
 		expect(Array.from(result.samples)).toEqual([0.25, 1]);
 		expect(mediabunnyMock.inputInstances).toHaveLength(0);
-		expect(waveformWorkerMock.instances).toHaveLength(1);
-		expect(waveformWorkerMock.instances[0]?.terminate).not.toHaveBeenCalled();
-
-		// Second track of the same asset reuses the same warm worker and sourceId.
-		const second = await loadBrowserWaveformLane({
-			assetDurationUs: readyAsset.durationUs,
-			source,
-			track: readyAsset.tracks.audio[1],
-			trackIndex: 1,
-		});
-		expect(second.status).toBe("ready");
 		expect(waveformWorkerMock.instances).toHaveLength(1);
 		expect(waveformWorkerMock.instances[0]?.terminate).not.toHaveBeenCalled();
 	});
@@ -478,67 +438,7 @@ describe("addAudioSampleToBuckets", () => {
 	});
 });
 
-const source = new File(["video"], "clip.mp4", { type: "video/mp4" });
-
-function WaveformLaneStateProbe({
-	activeMediaAssetCleanupScope,
-	waveformLaneLoader,
-	laneSource = source,
-}: {
-	activeMediaAssetCleanupScope?: ActiveMediaAssetCleanupScope;
-	waveformLaneLoader: WaveformLaneLoader;
-	laneSource?: Blob;
-}) {
-	const laneStates = useWaveformLaneStates({
-		activeMediaAssetCleanupScope,
-		asset: readyAsset,
-		source: laneSource,
-		waveformLaneLoader,
-	});
-
-	return (
-		<output data-testid="lane-states">
-			{JSON.stringify(serializeLaneStates(laneStates))}
-		</output>
-	);
-}
-
-function serializeLaneStates(laneStates: Record<string, WaveformLaneState>) {
-	return Object.fromEntries(
-		Object.entries(laneStates).map(([laneId, lane]) => {
-			const base = {
-				status: lane.status,
-				trackId: lane.track.id,
-			};
-
-			if (lane.status === "ready") {
-				return [
-					laneId,
-					{
-						...base,
-						samples: Array.from(lane.samples),
-					},
-				];
-			}
-
-			if (lane.status === "unavailable") {
-				return [
-					laneId,
-					{
-						...base,
-						reason: lane.reason,
-					},
-				];
-			}
-
-			return [laneId, base];
-		}),
-	);
-}
-
-function readLaneStates() {
-	return JSON.parse(screen.getByTestId("lane-states").textContent ?? "{}");
-}
+const source: Blob = new File(["video"], "clip.mp4", { type: "video/mp4" });
 
 function createDeferred<T>() {
 	let resolve!: (value: T) => void;

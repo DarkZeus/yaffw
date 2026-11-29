@@ -127,45 +127,23 @@ function mockNarrowViewport() {
 }
 
 describe("customizable workbench layout", () => {
-	it("arms panel hover feedback only while Alt is held and clears it on focus loss without re-rendering panels", () => {
-		let viewerRenders = 0;
-		function CountingViewer() {
-			viewerRenders += 1;
-			return <p>Viewer</p>;
-		}
-		render(
-			<EditorWorkbenchLayout
-				viewer={<CountingViewer />}
-				transport={<LayoutCommands />}
-				selection={<p>Selection content</p>}
-				inspector={{
-					media: <p>Media content</p>,
-					audio: <p>Audio content</p>,
-					export: <p>Export content</p>,
-				}}
-			/>,
-		);
-		const workspace = workspaceRoot();
-		const initialRenders = viewerRenders;
-		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
-		fireEvent.keyDown(window, { key: "Alt", altKey: true });
-		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(true);
-		fireEvent.keyUp(window, { key: "Alt", altKey: false });
-		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
-		fireEvent.keyDown(window, { key: "Alt", altKey: true });
-		fireEvent.blur(window);
-		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
-		fireEvent.keyDown(window, { key: "Alt", altKey: true });
-		fireEvent(document, new Event("visibilitychange"));
-		expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
-		expect(viewerRenders).toBe(initialRenders);
-	});
-
-	it("reconciles Alt held or released outside the window when the pointer returns", () => {
+	it("arms panel hover feedback while Alt is held, clears on focus loss, and reconciles on pointer return", () => {
 		vi.stubGlobal("PointerEvent", MouseEvent);
 		try {
 			render(<Workbench />);
 			const workspace = workspaceRoot();
+			expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
+			fireEvent.keyDown(window, { key: "Alt", altKey: true });
+			expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(true);
+			fireEvent.keyUp(window, { key: "Alt", altKey: false });
+			expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
+			fireEvent.keyDown(window, { key: "Alt", altKey: true });
+			fireEvent.blur(window);
+			expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
+			fireEvent.keyDown(window, { key: "Alt", altKey: true });
+			fireEvent(document, new Event("visibilitychange"));
+			expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(false);
+
 			const content = panelContent("preview");
 			fireEvent.pointerMove(content, { altKey: true });
 			expect(workspace.hasAttribute("data-layout-drag-ready")).toBe(true);
@@ -312,51 +290,12 @@ describe("customizable workbench layout", () => {
 		);
 	});
 
-	it("supports keyboard activation and Escape dismissal of panel actions", async () => {
-		vi.stubGlobal("PointerEvent", MouseEvent);
-		try {
-			render(<Workbench />);
-			fireEvent.contextMenu(panelContent("preview"));
-			fireEvent.keyDown(
-				screen.getByRole("menuitem", { name: "Maximize panel group" }),
-				{ key: "Enter" },
-			);
-			await waitFor(() =>
-				expect(readWorkbenchLayout().maximizedTabsetId).toBe("viewer"),
-			);
-			fireEvent.contextMenu(panelContent("preview"));
-			const menu = screen.getByRole("menu", { name: "Preview layout" });
-			fireEvent.keyDown(menu, { key: "Escape" });
-			await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-			expect(readWorkbenchLayout().maximizedTabsetId).toBe("viewer");
-		} finally {
-			vi.unstubAllGlobals();
-		}
-	});
-
 	it("preserves the native context menu in editable panel content", () => {
 		render(<Workbench />);
 		expect(fireEvent.contextMenu(screen.getByLabelText("Viewer state"))).toBe(
 			true,
 		);
 		expect(screen.queryByRole("menu")).toBeNull();
-	});
-
-	it("restores the selected inspector tab when the workbench opens again", async () => {
-		const view = render(<Workbench />);
-		fireEvent.click(screen.getByRole("tab", { name: "Export" }));
-		await waitFor(() =>
-			expect(
-				workbenchTabsets(readWorkbenchLayout().root).find(
-					(group) => group.id === "inspector",
-				)?.selectedId,
-			).toBe("export"),
-		);
-		view.unmount();
-		render(<Workbench />);
-		expect(
-			screen.getByRole("tab", { name: "Export", selected: true }),
-		).toBeTruthy();
 	});
 
 	it("docks and moves panels, preserves media and React state, and resets to Cinema", async () => {

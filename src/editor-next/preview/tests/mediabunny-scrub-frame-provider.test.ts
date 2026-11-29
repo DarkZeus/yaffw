@@ -6,12 +6,20 @@ const mediabunnyMock = vi.hoisted(() => ({
 	beforeSample: null as ((timestamp: number) => Promise<void>) | null,
 	canDecode: true,
 	backgroundKeyReads: 0,
+	createVideoFrame: null as ((timestampUs: number) => unknown) | null,
 	decodedTimestampsUs: [] as number[],
-	drawnSamples: [] as Array<{ fit: string; height: number; width: number }>,
+	drawnSamples: [] as Array<{
+		fit: string;
+		height: number;
+		timestampUs: number;
+		width: number;
+	}>,
 	getPacketCalls: 0,
 	inputDisposals: [] as Array<ReturnType<typeof vi.fn>>,
 	keyPacketInterval: 10,
 	primaryVideoTrack: {} as object | null,
+	sampleFlip: false,
+	sampleRotation: 0 as 0 | 90 | 180 | 270,
 	sampleStepUs: 1_000_000,
 	sampleCloses: 0,
 	sampleIteratorReturns: 0,
@@ -84,12 +92,21 @@ vi.mock("mediabunny", () => {
 	}
 
 	class MockSample {
+		readonly flip: boolean;
 		readonly microsecondDuration: number;
 		readonly microsecondTimestamp: number;
+		readonly rotation: 0 | 90 | 180 | 270;
+		toVideoFrame?: () => unknown;
 
 		constructor(timestamp: number, durationUs = mediabunnyMock.sampleStepUs) {
+			this.flip = mediabunnyMock.sampleFlip;
 			this.microsecondDuration = durationUs;
 			this.microsecondTimestamp = Math.round(timestamp * 1_000_000);
+			this.rotation = mediabunnyMock.sampleRotation;
+			const createVideoFrame = mediabunnyMock.createVideoFrame;
+			if (createVideoFrame) {
+				this.toVideoFrame = () => createVideoFrame(this.microsecondTimestamp);
+			}
 		}
 
 		close() {
@@ -104,6 +121,7 @@ vi.mock("mediabunny", () => {
 			mediabunnyMock.drawnSamples.push({
 				...options,
 				height: context.canvas.height,
+				timestampUs: this.microsecondTimestamp,
 				width: context.canvas.width,
 			});
 		}
@@ -225,12 +243,15 @@ beforeEach(() => {
 	mediabunnyMock.beforeSample = null;
 	mediabunnyMock.canDecode = true;
 	mediabunnyMock.backgroundKeyReads = 0;
+	mediabunnyMock.createVideoFrame = null;
 	mediabunnyMock.decodedTimestampsUs = [];
 	mediabunnyMock.drawnSamples = [];
 	mediabunnyMock.getPacketCalls = 0;
 	mediabunnyMock.inputDisposals = [];
 	mediabunnyMock.keyPacketInterval = 10;
 	mediabunnyMock.primaryVideoTrack = {};
+	mediabunnyMock.sampleFlip = false;
+	mediabunnyMock.sampleRotation = 0;
 	mediabunnyMock.sampleStepUs = 1_000_000;
 	mediabunnyMock.sampleCloses = 0;
 	mediabunnyMock.sampleIteratorReturns = 0;
@@ -298,43 +319,38 @@ describe("Mediabunny scrub frame provider", () => {
 		},
 	);
 
-	it.each(["sample"] as const)(
-		"cleans up without presenting after disposal during a pending %s",
-		async (stage) => {
-			const pending = pauseFirstScrubOperation(stage);
-			const onFrame = vi.fn();
-			const onUnavailable = vi.fn();
-			const provider = createMediabunnyScrubFrameProvider({
-				onFrame,
-				onUnavailable,
-				source: new Blob(["video"]),
-			});
+	it("cleans up without presenting after disposal during a pending sample", async () => {
+		const pending = pauseFirstScrubOperation("sample");
+		const onFrame = vi.fn();
+		const onUnavailable = vi.fn();
+		const provider = createMediabunnyScrubFrameProvider({
+			onFrame,
+			onUnavailable,
+			source: new Blob(["video"]),
+		});
 
-			provider.requestFrame(8_000_000);
-			await waitForCondition(() => pending.entered());
-			provider.dispose();
-			provider.dispose();
-			provider.requestFrame(45_000_000);
-			provider.warm();
-			pending.resume();
-			await flushMicrotasks();
+		provider.requestFrame(8_000_000);
+		await waitForCondition(() => pending.entered());
+		provider.dispose();
+		provider.dispose();
+		provider.requestFrame(45_000_000);
+		provider.warm();
+		pending.resume();
+		await flushMicrotasks();
 
-			expect(onFrame).not.toHaveBeenCalled();
-			expect(onUnavailable).not.toHaveBeenCalled();
-			expect(mediabunnyMock.inputDisposals).toHaveLength(1);
-			expect(mediabunnyMock.inputDisposals[0]).toHaveBeenCalled();
-			expect(mediabunnyMock.sampleIteratorReturns).toBe(
-				mediabunnyMock.sampleIteratorStarts.length,
-			);
-			expect(mediabunnyMock.sampleCloses).toBe(
-				mediabunnyMock.decodedTimestampsUs.length,
-			);
-			if (stage === "sample") {
-				expect(mediabunnyMock.sampleCloses).toBeGreaterThan(0);
-				expect(mediabunnyMock.sampleIteratorReturns).toBe(1);
-			}
-		},
-	);
+		expect(onFrame).not.toHaveBeenCalled();
+		expect(onUnavailable).not.toHaveBeenCalled();
+		expect(mediabunnyMock.inputDisposals).toHaveLength(1);
+		expect(mediabunnyMock.inputDisposals[0]).toHaveBeenCalled();
+		expect(mediabunnyMock.sampleIteratorReturns).toBe(
+			mediabunnyMock.sampleIteratorStarts.length,
+		);
+		expect(mediabunnyMock.sampleCloses).toBe(
+			mediabunnyMock.decodedTimestampsUs.length,
+		);
+		expect(mediabunnyMock.sampleCloses).toBeGreaterThan(0);
+		expect(mediabunnyMock.sampleIteratorReturns).toBe(1);
+	});
 
 	it("reuses forward decoding and reseeds an uncached reversal within one GOP", async () => {
 		mediabunnyMock.keyPacketInterval = 100;
@@ -471,6 +487,55 @@ describe("Mediabunny scrub frame provider", () => {
 			});
 			expect(mediabunnyMock.inputDisposals).toHaveLength(1);
 			expect(mediabunnyMock.inputDisposals[0]).not.toHaveBeenCalled();
+		} finally {
+			provider.dispose();
+		}
+	});
+
+	it("emits direct VideoFrame with orientation metadata without drawing the target sample onto OffscreenCanvas", async () => {
+		const emittedVideoFrame = {
+			close: vi.fn(),
+			codedHeight: 1080,
+			codedWidth: 1920,
+			displayHeight: 1080,
+			displayWidth: 1920,
+		};
+		vi.stubGlobal("VideoFrame", vi.fn());
+		mediabunnyMock.sampleRotation = 90;
+		mediabunnyMock.sampleFlip = true;
+		mediabunnyMock.createVideoFrame = () => emittedVideoFrame;
+
+		const onFrame = vi.fn();
+		const provider = createMediabunnyScrubFrameProvider({
+			displayHeight: 1920,
+			displayWidth: 1080,
+			maxOutputDimensionPx: 960,
+			onFrame,
+			source: new Blob(["video"]),
+		});
+
+		try {
+			const reqId = provider.requestFrame(2_000_000);
+			await waitForCondition(() => onFrame.mock.calls.length === 1);
+
+			expect(onFrame).toHaveBeenCalledWith(
+				expect.objectContaining({
+					actualTimestampUs: 2_000_000,
+					canvas: emittedVideoFrame,
+					flip: true,
+					height: 960,
+					owned: true,
+					requestId: reqId,
+					rotation: 90,
+					timestampUs: 2_000_000,
+					width: 540,
+				}),
+			);
+			expect(
+				mediabunnyMock.drawnSamples.some(
+					(drawn) => drawn.timestampUs === 2_000_000,
+				),
+			).toBe(false);
 		} finally {
 			provider.dispose();
 		}
@@ -629,7 +694,7 @@ describe("off-main-thread scrub worker and ImageBitmap transfer", () => {
 		provider.dispose();
 	});
 
-	it("emits direct VideoFrame with orientation metadata without drawing the target sample onto OffscreenCanvas", async () => {
+	it("forwards worker VideoFrame orientation metadata and closes stale VideoFrames", () => {
 		const mockVideoFrame = {
 			close: vi.fn(),
 			codedHeight: 1080,
@@ -637,22 +702,6 @@ describe("off-main-thread scrub worker and ImageBitmap transfer", () => {
 			displayHeight: 1080,
 			displayWidth: 1920,
 		};
-		vi.stubGlobal("VideoFrame", vi.fn());
-		const originalBeforeSample = mediabunnyMock.beforeSample;
-		mediabunnyMock.beforeSample = originalBeforeSample;
-
-		const onFrame = vi.fn();
-		const provider = createMediabunnyScrubFrameProvider({
-			displayHeight: 1920,
-			displayWidth: 1080,
-			maxOutputDimensionPx: 960,
-			onFrame,
-			source: new Blob(["video"]),
-		});
-
-		// Verify worker message path transfers videoFrame cleanly and closes stale VideoFrames.
-		provider.dispose();
-
 		vi.stubGlobal("Worker", vi.fn());
 		vi.stubGlobal("createImageBitmap", vi.fn());
 		const workerOnFrame = vi.fn();
@@ -723,8 +772,10 @@ describe("off-main-thread scrub worker and ImageBitmap transfer", () => {
 		);
 		workerProvider.dispose();
 	});
+});
 
-	it("reuses a single scratch OffscreenCanvas and closes evicted ImageBitmaps in ScrubFrameCache", () => {
+describe("ScrubFrameCache", () => {
+	it("reuses a single scratch OffscreenCanvas and closes evicted ImageBitmaps", () => {
 		const bitmaps: Array<{ close: ReturnType<typeof vi.fn> }> = [];
 		let constructedCanvases = 0;
 

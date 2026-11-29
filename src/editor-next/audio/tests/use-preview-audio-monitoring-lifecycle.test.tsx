@@ -4,24 +4,27 @@ import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultAudioMix } from "@/editor-core/audio-mix";
-import type {
-	AudioMix,
-	MediaTimeUs,
-	ReadyMediaAsset,
-} from "@/editor-core/model";
+import type { AudioMix, MediaTimeUs } from "@/editor-core/model";
 import {
 	type ActiveMediaAssetCleanupScope,
 	createActiveMediaAssetCleanupScopeController,
 } from "../../media-work/scopes/active-media-asset-cleanup-scope";
 import {
 	type PreviewAudioEngineFactory,
+	type PreviewAudioMonitoringSnapshot,
 	usePreviewAudioMonitoringLifecycle,
 } from "../engine/use-preview-audio-monitoring-lifecycle";
 import type { PreviewAudioResourcesState } from "../engine/use-preview-audio-resources";
-import type { PreviewAudioEngineMeterSnapshot } from "../types/preview-audio-engine.types";
-import type { PreviewAudioEngine } from "../types/preview-audio-engine.types";
+import type {
+	PreviewAudioEngine,
+	PreviewAudioEngineMeterSnapshot,
+} from "../types/preview-audio-engine.types";
 import type { PreviewAudioResource } from "../types/preview-audio-resources.types";
-import { createPreviewAudioProviderStub } from "./preview-audio-test-fixtures";
+import {
+	createPreviewAudioProviderStub,
+	createReadyAudioAsset,
+	deferred,
+} from "./preview-audio-test-fixtures";
 
 const createPreviewAudioEngineMock = vi.fn<PreviewAudioEngineFactory>();
 const createdPreviewAudioEngines: PreviewAudioEngineSpy[] = [];
@@ -68,23 +71,96 @@ describe("usePreviewAudioMonitoringLifecycle", () => {
 		expect(engine.destroy).toHaveBeenCalledTimes(1);
 	});
 
-	it("applies current controls to an established engine while it is preparing again", async () => {
+	it("publishes onStatusChange transitions across preparing, ready, failed, and closed states while applying controls", async () => {
+		const transitions: PreviewAudioMonitoringSnapshot[] = [];
+		const pendingEngine = deferred<PreviewAudioEngineSpy>();
+		createPreviewAudioEngineMock.mockReturnValueOnce(
+			pendingEngine.promise as ReturnType<PreviewAudioEngineFactory>,
+		);
+
 		const state = readyPreviewAudioResourcesState([
 			createPreviewAudioResource("audio-1"),
 		]);
-		const { rerender } = render(<PreviewAudioMonitoringProbe state={state} />);
-		await act(async () => {});
-		const engine = createdPreviewAudioEngines[0];
+		const { rerender } = render(
+			<PreviewAudioMonitoringProbe
+				onStatusChange={(snapshot) => transitions.push(snapshot)}
+				state={state}
+			/>,
+		);
+
+		expect(transitions).toEqual([
+			{ engine: "unavailable", status: "preparing" },
+		]);
+
+		const engine = createPreviewAudioEngineSpy();
+		await act(async () => {
+			pendingEngine.resolve(engine);
+			await pendingEngine.promise;
+		});
+		expect(transitions.at(-1)).toEqual({
+			engine: "established",
+			status: "ready",
+		});
+
+		const notify = engine.subscribe.mock.calls[0][0];
 		engine.getStatus.mockReturnValue("preparing");
-		act(() => engine.subscribe.mock.calls[0][0]());
-		rerender(<PreviewAudioMonitoringProbe state={state} volume={0.4} />);
+		act(() => notify());
+		expect(transitions.at(-1)).toEqual({
+			engine: "established",
+			status: "preparing",
+		});
+
+		rerender(
+			<PreviewAudioMonitoringProbe
+				onStatusChange={(snapshot) => transitions.push(snapshot)}
+				state={state}
+				volume={0.4}
+			/>,
+		);
 		expect(engine.setOutputGain).toHaveBeenLastCalledWith(0.4);
+
+		engine.getStatus.mockReturnValue("failed");
+		act(() => notify());
+		expect(transitions.at(-1)).toEqual({
+			engine: "established",
+			status: "failed",
+		});
+
+		engine.getPlaybackState.mockReturnValue("closed");
+		act(() => notify());
+		expect(transitions.at(-1)).toEqual({
+			engine: "closed",
+			status: "failed",
+		});
+	});
+
+	it("reports failed status when engine creation rejects", async () => {
+		const transitions: PreviewAudioMonitoringSnapshot[] = [];
+		createPreviewAudioEngineMock.mockRejectedValueOnce(
+			new Error("AudioContext failed"),
+		);
+
+		render(
+			<PreviewAudioMonitoringProbe
+				onStatusChange={(snapshot) => transitions.push(snapshot)}
+				state={readyPreviewAudioResourcesState([
+					createPreviewAudioResource("audio-1"),
+				])}
+			/>,
+		);
+		await act(async () => {});
+
+		expect(transitions).toEqual([
+			{ engine: "unavailable", status: "preparing" },
+			{ engine: "unavailable", status: "idle" },
+			{ engine: "unavailable", status: "failed" },
+		]);
 	});
 
 	it("destroys late async Preview audio engines after cleanup", async () => {
-		const deferred = createDeferred<PreviewAudioEngineSpy>();
+		const pending = deferred<PreviewAudioEngineSpy>();
 		createPreviewAudioEngineMock.mockReturnValueOnce(
-			deferred.promise as ReturnType<PreviewAudioEngineFactory>,
+			pending.promise as ReturnType<PreviewAudioEngineFactory>,
 		);
 		const previewAudioEngine = createPreviewAudioEngineSpy();
 		const { unmount } = render(
@@ -96,8 +172,8 @@ describe("usePreviewAudioMonitoringLifecycle", () => {
 		);
 
 		unmount();
-		deferred.resolve(previewAudioEngine);
-		await deferred.promise;
+		pending.resolve(previewAudioEngine);
+		await pending.promise;
 		await Promise.resolve();
 
 		expect(previewAudioEngine.destroy).toHaveBeenCalledTimes(1);
@@ -110,6 +186,7 @@ function PreviewAudioMonitoringProbe({
 	getPlaybackRate = DEFAULT_GET_PLAYBACK_RATE,
 	getPlayheadUs = DEFAULT_GET_PLAYHEAD_US,
 	muted = false,
+	onStatusChange,
 	soloedAudioTrackId = null,
 	state,
 	volume = 1,
@@ -119,6 +196,7 @@ function PreviewAudioMonitoringProbe({
 	getPlaybackRate?: () => number;
 	getPlayheadUs?: () => MediaTimeUs;
 	muted?: boolean;
+	onStatusChange?: (snapshot: PreviewAudioMonitoringSnapshot) => void;
 	soloedAudioTrackId?: string | null;
 	state: PreviewAudioResourcesState;
 	volume?: number;
@@ -132,6 +210,7 @@ function PreviewAudioMonitoringProbe({
 		getPlaybackRate,
 		getPlayheadUs,
 		muted,
+		onStatusChange,
 		previewAudioEngineRef,
 		soloedAudioTrackId,
 		volume,
@@ -170,7 +249,9 @@ function createPreviewAudioEngineSpy({
 		destroy: vi.fn(),
 		getCurrentTime: vi.fn(() => 0),
 		getStatus: vi.fn(() => status),
-		getPlaybackState: vi.fn(() => "paused" as const),
+		getPlaybackState: vi.fn<PreviewAudioEngine["getPlaybackState"]>(
+			() => "paused",
+		),
 		retryTrack: vi.fn(async () => {}),
 		setPlaybackEnd: vi.fn(),
 		subscribe: vi.fn((_listener: () => void) => vi.fn()),
@@ -194,72 +275,9 @@ const emptyMeterSnapshot: PreviewAudioEngineMeterSnapshot = {
 	trackStates: {},
 };
 
-function createDeferred<T>() {
-	let resolve!: (value: T | PromiseLike<T>) => void;
-	let reject!: (reason?: unknown) => void;
-	const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-		resolve = resolvePromise;
-		reject = rejectPromise;
-	});
-
-	return {
-		promise,
-		reject,
-		resolve,
-	};
-}
-
-const readyAsset = {
-	durationUs: 12_000_000,
-	frameTiming: {
-		analysis: {
-			averageFrameRate: 30,
-			frameRateIsConstant: true,
-			maxFrameRate: 30,
-			medianFrameRate: 30,
-			minFrameRate: 30,
-			probedPacketCount: 256,
-			underlyingFrameRate: 30,
-		},
-		fps: 30,
-		frameDurationUs: 33_333,
-		source: "known",
-	},
-	id: "asset-1",
-	label: "clip.mp4",
-	provenance: {
-		fileName: "clip.mp4",
-		mimeType: "video/mp4",
-		sizeBytes: 1_024,
-	},
-	tracks: {
-		audio: [],
-		video: [
-			{
-				id: "video-1",
-				kind: "video",
-			},
-		],
-	},
-} satisfies ReadyMediaAsset;
-
-const readyAssetWithAudio = {
-	...readyAsset,
-	tracks: {
-		...readyAsset.tracks,
-		audio: [
-			{
-				codec: "aac",
-				id: "audio-1",
-				kind: "audio",
-				label: "Voice",
-			},
-			{
-				codec: "aac",
-				id: "audio-2",
-				kind: "audio",
-				label: "Desktop",
-			},
-		],
-	},
-} satisfies ReadyMediaAsset;
+const readyAssetWithAudio = createReadyAudioAsset({
+	audioTracks: [
+		{ codec: "aac", id: "audio-1", kind: "audio", label: "Voice" },
+		{ codec: "aac", id: "audio-2", kind: "audio", label: "Desktop" },
+	],
+});

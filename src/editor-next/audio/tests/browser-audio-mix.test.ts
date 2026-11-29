@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AudioMix } from "@/editor-core/model";
+import type { AudioMix, AudioTrackChannelMode } from "@/editor-core/model";
+import {
+	FakeAudioBuffer,
+	type MockAudioSample,
+	createAudioSample,
+	deferred,
+} from "./preview-audio-test-fixtures";
 
 const mediabunnyMock = vi.hoisted(() => ({
 	inputInstances: [] as Array<{ dispose: ReturnType<typeof vi.fn> }>,
@@ -48,84 +54,271 @@ import { renderBrowserAudioMix } from "../engine/browser-audio-mix";
 beforeEach(() => {
 	mediabunnyMock.inputInstances = [];
 	mediabunnyMock.tracks = [];
+	FakeOfflineAudioContext.reset();
 	vi.stubGlobal("AudioBuffer", FakeAudioBuffer);
 	vi.stubGlobal("OfflineAudioContext", FakeOfflineAudioContext);
 });
 
 describe("renderBrowserAudioMix", () => {
-	it.each([2])(
-		"retains %s included silent tracks in the generated mix",
-		async (count) => {
-			const tracks = Array.from({ length: count }, (_, index) =>
-				createAudioTrack(`audio-${index}`, {
-					numberOfChannels: index + 1,
-					sampleRate: index === 0 ? 44_100 : 48_000,
-				}),
-			);
-			for (const track of tracks) {
-				track.sample = null;
-				track.packets = [{ timestamp: 2, duration: 1 }];
-			}
-			mediabunnyMock.tracks = tracks;
-			const audioMix = createIncludedAudioMix(tracks.map((track) => track.id));
-			for (const decision of Object.values(audioMix.tracks))
-				decision.channelMode = "average-to-mono";
-			const result = await renderBrowserAudioMix({
-				audioMix,
-				selection: { startUs: 0, endUs: 1_000_000 },
-				signal: new AbortController().signal,
-				source: new Blob(["media"]),
-			});
-			expect(result?.length).toBe(44_100);
-			expect(result?.numberOfChannels).toBe(2);
-			expect(result?.getChannelData(0).every((sample) => sample === 0)).toBe(
-				true,
-			);
-			expect(mediabunnyMock.inputInstances[0]?.dispose).toHaveBeenCalledOnce();
-		},
-	);
+	it("retains included silent tracks in the generated mix", async () => {
+		const tracks = [
+			createAudioTrack("audio-0", {
+				channels: null,
+				numberOfChannels: 1,
+				packets: [{ duration: 1, timestamp: 2 }],
+				sampleRate: 44_100,
+			}),
+			createAudioTrack("audio-1", {
+				channels: null,
+				numberOfChannels: 2,
+				packets: [{ duration: 1, timestamp: 2 }],
+				sampleRate: 48_000,
+			}),
+		];
+		mediabunnyMock.tracks = tracks;
+		const audioMix = createAudioMixForTracks(["audio-0", "audio-1"], {
+			channelMode: "average-to-mono",
+		});
 
-	it("decodes selected tracks concurrently while preserving order and scaling peak-exceeding output in place", async () => {
-		let releaseFirstTrack!: () => void;
-		let secondTrackStarted = false;
-		const trackA = createAudioTrack("audio-0", {
-			numberOfChannels: 2,
-			sampleRate: 44_100,
-		});
-		trackA.getNumberOfChannels.mockImplementation(
-			() =>
-				new Promise<number>((resolve) => {
-					releaseFirstTrack = () => resolve(2);
-				}),
-		);
-		trackA.packets = [{ timestamp: 0, duration: 1 }];
-		const trackB = createAudioTrack("audio-1", {
-			numberOfChannels: 2,
-			sampleRate: 48_000,
-		});
-		trackB.getNumberOfChannels.mockImplementation(async () => {
-			secondTrackStarted = true;
-			return 2;
-		});
-		trackB.packets = [{ timestamp: 0, duration: 1 }];
-		mediabunnyMock.tracks = [trackA, trackB];
-		FakeOfflineAudioContext.nextRenderedPeak = 2;
-
-		const audioMix = createIncludedAudioMix(["audio-0", "audio-1"]);
-		const mixPromise = renderBrowserAudioMix({
+		const result = await renderBrowserAudioMix({
 			audioMix,
 			selection: { startUs: 0, endUs: 1_000_000 },
 			signal: new AbortController().signal,
 			source: new Blob(["media"]),
 		});
 
+		expect(result?.length).toBe(44_100);
+		expect(result?.numberOfChannels).toBe(2);
+		expect(result?.getChannelData(0).every((sample) => sample === 0)).toBe(
+			true,
+		);
+		expect(mediabunnyMock.inputInstances[0]?.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("returns null when all audio tracks are excluded", async () => {
+		mediabunnyMock.tracks = [
+			createAudioTrack("audio-0", {
+				channels: [
+					[0.5, 0.5],
+					[0.5, 0.5],
+				],
+				sampleRate: 10,
+			}),
+		];
+		const audioMix = createAudioMixForTracks(["audio-0"], { include: false });
+
+		const result = await renderBrowserAudioMix({
+			audioMix,
+			selection: { startUs: 0, endUs: 200_000 },
+			signal: new AbortController().signal,
+			source: new Blob(["media"]),
+		});
+
+		expect(result).toBeNull();
+		expect(FakeOfflineAudioContext.lastRendered).toBeNull();
+		expect(mediabunnyMock.inputInstances[0]?.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("decodes selected tracks concurrently, sums their PCM, and scales peak-exceeding output in place", async () => {
+		const firstTrackGate = deferred<number>();
+		let secondTrackStarted = false;
+		const trackA = createAudioTrack("audio-0", {
+			channels: [
+				[0.8, 0.2],
+				[0.4, 0.2],
+			],
+			sampleRate: 10,
+		});
+		trackA.getNumberOfChannels.mockImplementation(() => firstTrackGate.promise);
+		const trackB = createAudioTrack("audio-1", {
+			channels: [
+				[0.8, 0.2],
+				[0.4, 0.2],
+			],
+			sampleRate: 10,
+		});
+		trackB.getNumberOfChannels.mockImplementation(async () => {
+			secondTrackStarted = true;
+			return 2;
+		});
+		mediabunnyMock.tracks = [trackA, trackB];
+
+		const mixPromise = renderBrowserAudioMix({
+			audioMix: createAudioMixForTracks(["audio-0", "audio-1"]),
+			selection: { startUs: 0, endUs: 200_000 },
+			signal: new AbortController().signal,
+			source: new Blob(["media"]),
+		});
+
 		await vi.waitFor(() => expect(secondTrackStarted).toBe(true));
-		releaseFirstTrack();
+		firstTrackGate.resolve(2);
 		const result = await mixPromise;
+
+		// Summed peak is 1.6 on L[0], scaled down to -1 dBFS (10 ** (-1 / 20)).
+		const peakGuardLinear = 10 ** (-1 / 20);
+		const expectedScale = peakGuardLinear / 1.6;
 		expect(result).toBe(FakeOfflineAudioContext.lastRendered);
-		expect(result?.sampleRate).toBe(44_100);
-		expect(result?.getChannelData(0)[0]).toBeCloseTo(10 ** (-1 / 20), 5);
-		FakeOfflineAudioContext.nextRenderedPeak = 0;
+		expect(result?.sampleRate).toBe(10);
+		expect(result?.getChannelData(0)[0]).toBeCloseTo(peakGuardLinear, 5);
+		expect(result?.getChannelData(0)[1]).toBeCloseTo(0.4 * expectedScale, 5);
+		expect(result?.getChannelData(1)[0]).toBeCloseTo(0.8 * expectedScale, 5);
+	});
+
+	it.each<{
+		channels: number[][];
+		expectedLeft: number[];
+		expectedRight: number[];
+		mode: AudioTrackChannelMode;
+	}>([
+		{
+			channels: [
+				[0.4, 0.2],
+				[0.1, 0.05],
+			],
+			expectedLeft: [0.4, 0.2],
+			expectedRight: [0.4, 0.2],
+			mode: "use-left-as-mono",
+		},
+		{
+			channels: [
+				[0.1, 0.05],
+				[0.4, 0.2],
+			],
+			expectedLeft: [0.4, 0.2],
+			expectedRight: [0.4, 0.2],
+			mode: "use-right-as-mono",
+		},
+		{
+			channels: [
+				[0.4, 0.2],
+				[0.1, 0.05],
+			],
+			expectedLeft: [0.4, 0.2],
+			expectedRight: [0.4, 0.2],
+			mode: "duplicate-left-to-stereo",
+		},
+		{
+			channels: [
+				[0.1, 0.05],
+				[0.4, 0.2],
+			],
+			expectedLeft: [0.4, 0.2],
+			expectedRight: [0.4, 0.2],
+			mode: "duplicate-right-to-stereo",
+		},
+		{
+			channels: [
+				[0.6, 0.2],
+				[0.2, 0.4],
+			],
+			expectedLeft: [0.4, 0.3],
+			expectedRight: [0.4, 0.3],
+			mode: "average-to-mono",
+		},
+		{
+			channels: [
+				[0.6, -0.4],
+				[0, 0],
+			],
+			expectedLeft: [0.6 * Math.SQRT1_2, -0.4 * Math.SQRT1_2],
+			expectedRight: [0.6 * Math.SQRT1_2, -0.4 * Math.SQRT1_2],
+			mode: "auto-one-sided-stereo",
+		},
+	])(
+		"renders expected stereo PCM for $mode",
+		async ({ channels, expectedLeft, expectedRight, mode }) => {
+			mediabunnyMock.tracks = [
+				createAudioTrack("audio-0", { channels, sampleRate: 10 }),
+			];
+			const result = await renderBrowserAudioMix({
+				audioMix: createAudioMixForTracks(["audio-0"], { channelMode: mode }),
+				selection: { startUs: 0, endUs: 200_000 },
+				signal: new AbortController().signal,
+				source: new Blob(["media"]),
+			});
+
+			expect(result).not.toBeNull();
+			for (let i = 0; i < expectedLeft.length; i += 1) {
+				expect(result?.getChannelData(0)[i]).toBeCloseTo(expectedLeft[i], 5);
+				expect(result?.getChannelData(1)[i]).toBeCloseTo(expectedRight[i], 5);
+			}
+		},
+	);
+
+	it("preserves balanced stereo without equal-power attenuation in auto-one-sided-stereo mode", async () => {
+		mediabunnyMock.tracks = [
+			createAudioTrack("audio-0", {
+				channels: [
+					[0.6, 0.2],
+					[0.3, 0.1],
+				],
+				sampleRate: 10,
+			}),
+		];
+
+		const result = await renderBrowserAudioMix({
+			audioMix: createAudioMixForTracks(["audio-0"], {
+				channelMode: "auto-one-sided-stereo",
+			}),
+			selection: { startUs: 0, endUs: 200_000 },
+			signal: new AbortController().signal,
+			source: new Blob(["media"]),
+		});
+
+		expect(result?.getChannelData(0)[0]).toBeCloseTo(0.6, 5);
+		expect(result?.getChannelData(1)[0]).toBeCloseTo(0.3, 5);
+	});
+
+	it("applies quadratic volumePercent scaling to rendered track PCM", async () => {
+		mediabunnyMock.tracks = [
+			createAudioTrack("audio-0", {
+				channels: [
+					[0.8, 0.4],
+					[0.8, 0.4],
+				],
+				sampleRate: 10,
+			}),
+		];
+
+		const result = await renderBrowserAudioMix({
+			audioMix: createAudioMixForTracks(["audio-0"], { volumePercent: 50 }),
+			selection: { startUs: 0, endUs: 200_000 },
+			signal: new AbortController().signal,
+			source: new Blob(["media"]),
+		});
+
+		// 50% maps to 0.5^2 = 0.25 linear gain.
+		expect(result?.getChannelData(0)[0]).toBeCloseTo(0.2, 5);
+		expect(result?.getChannelData(0)[1]).toBeCloseTo(0.1, 5);
+		expect(result?.getChannelData(1)[0]).toBeCloseTo(0.2, 5);
+	});
+
+	it("aborts mid-render and disposes Input when the signal is aborted", async () => {
+		const controller = new AbortController();
+		const renderGate = deferred<void>();
+		FakeOfflineAudioContext.beforeRender = async () => {
+			controller.abort();
+			renderGate.resolve();
+		};
+		mediabunnyMock.tracks = [
+			createAudioTrack("audio-0", {
+				channels: [
+					[0.5, 0.5],
+					[0.5, 0.5],
+				],
+				sampleRate: 10,
+			}),
+		];
+
+		await expect(
+			renderBrowserAudioMix({
+				audioMix: createAudioMixForTracks(["audio-0"]),
+				selection: { startUs: 0, endUs: 200_000 },
+				signal: controller.signal,
+				source: new Blob(["media"]),
+			}),
+		).rejects.toMatchObject({ name: "AbortError" });
+		expect(mediabunnyMock.inputInstances[0]?.dispose).toHaveBeenCalledOnce();
 	});
 });
 
@@ -135,48 +328,44 @@ type MockAudioTrack = {
 	id: string;
 	getCodec: () => Promise<string>;
 	getPreRollDuration: () => Promise<number>;
-	sample: ReturnType<typeof createDecodedSample> | null;
+	sample: MockAudioSample | null;
 	packets: Array<{ timestamp: number; duration: number }>;
 };
 
 function createAudioTrack(
 	id: string,
 	{
+		channels,
 		numberOfChannels,
+		packets,
 		sampleRate,
-	}: { numberOfChannels: number; sampleRate: number },
+	}: {
+		channels: number[][] | null;
+		numberOfChannels?: number;
+		packets?: Array<{ timestamp: number; duration: number }>;
+		sampleRate: number;
+	},
 ): MockAudioTrack {
+	const channelCount = numberOfChannels ?? channels?.length ?? 2;
+	const frameCount = channels?.[0]?.length ?? 0;
+	const duration = frameCount / sampleRate;
 	return {
-		packets: [],
-		getNumberOfChannels: vi.fn<() => Promise<number>>(
-			async () => numberOfChannels,
-		),
+		packets: packets ?? [{ duration: Math.max(duration, 0.1), timestamp: 0 }],
+		getNumberOfChannels: vi.fn<() => Promise<number>>(async () => channelCount),
 		getSampleRate: vi.fn<() => Promise<number>>(async () => sampleRate),
 		id,
 		getCodec: async () => "aac",
 		getPreRollDuration: async () => 0,
-		sample: createDecodedSample({ numberOfChannels, sampleRate }),
+		sample: channels
+			? createAudioSample({ channels, sampleRate, timestamp: 0 })
+			: null,
 	};
 }
 
-function createDecodedSample({
-	numberOfChannels,
-	sampleRate,
-}: {
-	numberOfChannels: number;
-	sampleRate: number;
-}) {
-	return {
-		close: vi.fn(),
-		copyTo: vi.fn(),
-		numberOfChannels,
-		numberOfFrames: sampleRate,
-		sampleRate,
-		timestamp: 0,
-	};
-}
-
-function createIncludedAudioMix(trackIds: string[]): AudioMix {
+function createAudioMixForTracks(
+	trackIds: string[],
+	overrides: Partial<AudioMix["tracks"][string]> = {},
+): AudioMix {
 	return {
 		finalPeakGuardDb: -1,
 		outputChannels: 2,
@@ -188,69 +377,40 @@ function createIncludedAudioMix(trackIds: string[]): AudioMix {
 					include: true,
 					trackId,
 					volumePercent: 100,
+					...overrides,
 				},
 			]),
 		),
 	};
 }
 
-class FakeAudioBuffer {
-	readonly duration: number;
-	readonly length: number;
-	readonly numberOfChannels: number;
-	readonly sampleRate: number;
-	private readonly channels: Float32Array[];
+type FakeOfflineSource = {
+	buffer: FakeAudioBuffer | null;
+	connectedTo: unknown[];
+	connect: ReturnType<typeof vi.fn>;
+	start: ReturnType<typeof vi.fn>;
+	startTime: number | null;
+};
 
-	constructor({
-		length,
-		numberOfChannels,
-		sampleRate,
-	}: {
-		length: number;
-		numberOfChannels: number;
-		sampleRate: number;
-	}) {
-		this.duration = length / sampleRate;
-		this.length = length;
-		this.numberOfChannels = numberOfChannels;
-		this.sampleRate = sampleRate;
-		this.channels = Array.from(
-			{ length: numberOfChannels },
-			() => new Float32Array(length),
-		);
-	}
-
-	copyFromChannel(
-		destination: Float32Array,
-		channelNumber: number,
-		startInChannel = 0,
-	) {
-		destination.set(
-			this.channels[channelNumber]?.subarray(
-				startInChannel,
-				startInChannel + destination.length,
-			),
-		);
-	}
-
-	copyToChannel(
-		source: Float32Array,
-		channelNumber: number,
-		startInChannel = 0,
-	) {
-		this.channels[channelNumber]?.set(source, startInChannel);
-	}
-
-	getChannelData(channel: number) {
-		return this.channels[channel] ?? new Float32Array();
-	}
-}
+type FakeOfflineGain = {
+	connectedTo: unknown[];
+	connect: ReturnType<typeof vi.fn>;
+	gain: { value: number };
+};
 
 class FakeOfflineAudioContext {
+	static beforeRender: (() => Promise<void>) | null = null;
 	static lastRendered: FakeAudioBuffer | null = null;
-	static nextRenderedPeak = 0;
-	readonly destination = {};
+
+	static reset() {
+		FakeOfflineAudioContext.beforeRender = null;
+		FakeOfflineAudioContext.lastRendered = null;
+	}
+
+	readonly destination = { kind: "destination" as const };
+	private readonly gains: FakeOfflineGain[] = [];
 	private readonly rendered: FakeAudioBuffer;
+	private readonly sources: FakeOfflineSource[] = [];
 
 	constructor(numberOfChannels: number, length: number, sampleRate: number) {
 		this.rendered = new FakeAudioBuffer({
@@ -258,22 +418,83 @@ class FakeOfflineAudioContext {
 			numberOfChannels,
 			sampleRate,
 		});
-		if (FakeOfflineAudioContext.nextRenderedPeak > 0) {
-			this.rendered.getChannelData(0)[0] =
-				FakeOfflineAudioContext.nextRenderedPeak;
-		}
 		FakeOfflineAudioContext.lastRendered = this.rendered;
 	}
 
 	createBufferSource() {
-		return {
+		const source: FakeOfflineSource = {
 			buffer: null,
-			connect: vi.fn(),
-			start: vi.fn(),
+			connectedTo: [],
+			connect: vi.fn((target: unknown) => {
+				source.connectedTo.push(target);
+				return target;
+			}),
+			start: vi.fn((when = 0) => {
+				source.startTime = when;
+			}),
+			startTime: null,
 		};
+		this.sources.push(source);
+		return source;
+	}
+
+	createGain() {
+		const gainNode: FakeOfflineGain = {
+			connectedTo: [],
+			connect: vi.fn((target: unknown) => {
+				gainNode.connectedTo.push(target);
+				return target;
+			}),
+			gain: { value: 1 },
+		};
+		this.gains.push(gainNode);
+		return gainNode;
 	}
 
 	async startRendering() {
+		await FakeOfflineAudioContext.beforeRender?.();
+		for (const source of this.sources) {
+			if (!source.buffer || source.startTime === null) continue;
+			const gain = this.resolvePathGain(source.connectedTo);
+			if (gain === null) continue;
+			this.mixBuffer(source.buffer, source.startTime, gain);
+		}
 		return this.rendered;
+	}
+
+	private resolvePathGain(targets: unknown[]): number | null {
+		for (const target of targets) {
+			if (target === this.destination) return 1;
+			const gainNode = this.gains.find((candidate) => candidate === target);
+			if (gainNode) {
+				const downstream = this.resolvePathGain(gainNode.connectedTo);
+				if (downstream !== null) return gainNode.gain.value * downstream;
+			}
+		}
+		return null;
+	}
+
+	private mixBuffer(buffer: FakeAudioBuffer, startTime: number, gain: number) {
+		const startFrame = Math.max(
+			0,
+			Math.round(startTime * this.rendered.sampleRate),
+		);
+		const outputChannels = this.rendered.numberOfChannels;
+		const inputChannels = buffer.numberOfChannels;
+
+		for (let outChannel = 0; outChannel < outputChannels; outChannel += 1) {
+			// Web Audio upmixes a 1-channel buffer equally to all output channels.
+			const inChannel = inputChannels === 1 ? 0 : outChannel;
+			if (inChannel >= inputChannels) continue;
+			const sourceData = buffer.getChannelData(inChannel);
+			const destinationData = this.rendered.getChannelData(outChannel);
+			const frameLimit = Math.min(
+				sourceData.length,
+				destinationData.length - startFrame,
+			);
+			for (let frame = 0; frame < frameLimit; frame += 1) {
+				destinationData[startFrame + frame] += sourceData[frame] * gain;
+			}
+		}
 	}
 }

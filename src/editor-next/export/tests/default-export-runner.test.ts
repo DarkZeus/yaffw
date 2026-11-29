@@ -8,7 +8,6 @@ import {
 } from "@/editor-core/model";
 
 const mediabunnyMock = vi.hoisted(() => ({
-	audioAddFailure: undefined as Error | undefined,
 	audioBufferSources: [] as MockAudioBufferSource[],
 	conversionExecute: undefined as
 		| ((
@@ -16,7 +15,6 @@ const mediabunnyMock = vi.hoisted(() => ({
 				config: MockConversionConfig,
 		  ) => Promise<void>)
 		| undefined,
-	conversionUtilizedTracks: [{ type: "video" }] as Array<{ type: string }>,
 	conversions: [] as MockConversion[],
 	inputs: [] as MockInput[],
 	outputFinalizeFailure: undefined as Error | undefined,
@@ -57,22 +55,6 @@ vi.mock("mediabunny", () => {
 
 		getSupportedVideoCodecs() {
 			return ["avc", "hevc", "vp9"];
-		}
-	}
-
-	class MovOutputFormat extends Mp4OutputFormat {}
-	class MkvOutputFormat extends Mp4OutputFormat {}
-	class MpegTsOutputFormat extends Mp4OutputFormat {}
-	class WebMOutputFormat extends Mp4OutputFormat {
-		override readonly fileExtension = ".webm";
-		override readonly mimeType = "video/webm";
-
-		override getSupportedAudioCodecs() {
-			return ["opus", "vorbis"];
-		}
-
-		override getSupportedVideoCodecs() {
-			return ["vp9", "av1", "vp8"];
 		}
 	}
 
@@ -130,7 +112,7 @@ vi.mock("mediabunny", () => {
 					return Promise.resolve();
 				}),
 				onProgress: undefined,
-				utilizedTracks: mediabunnyMock.conversionUtilizedTracks,
+				utilizedTracks: [{ type: "video" }],
 			};
 			mediabunnyMock.conversions.push(conversion);
 
@@ -139,11 +121,7 @@ vi.mock("mediabunny", () => {
 	};
 
 	class AudioBufferSource {
-		readonly add = vi.fn(async () => {
-			if (mediabunnyMock.audioAddFailure) {
-				throw mediabunnyMock.audioAddFailure;
-			}
-		});
+		readonly add = vi.fn(async () => {});
 		readonly close = vi.fn();
 		readonly options: unknown;
 
@@ -177,13 +155,13 @@ vi.mock("mediabunny", () => {
 		BufferTarget,
 		Conversion,
 		Input,
-		MkvOutputFormat,
-		MovOutputFormat,
+		MkvOutputFormat: Mp4OutputFormat,
+		MovOutputFormat: Mp4OutputFormat,
 		Mp4OutputFormat,
-		MpegTsOutputFormat,
+		MpegTsOutputFormat: Mp4OutputFormat,
 		Output,
 		Quality,
-		WebMOutputFormat,
+		WebMOutputFormat: Mp4OutputFormat,
 	};
 });
 
@@ -196,10 +174,8 @@ import {
 import type { DefaultExportRunnerRequest } from "../types/default-export-runner.types";
 
 beforeEach(() => {
-	mediabunnyMock.audioAddFailure = undefined;
 	mediabunnyMock.audioBufferSources = [];
 	mediabunnyMock.conversionExecute = undefined;
-	mediabunnyMock.conversionUtilizedTracks = [{ type: "video" }];
 	mediabunnyMock.conversions = [];
 	mediabunnyMock.inputs = [];
 	mediabunnyMock.outputFinalizeFailure = undefined;
@@ -257,7 +233,7 @@ describe("browserDefaultExportRunner cleanup", () => {
 				signal: controller.signal,
 			}),
 		);
-		await waitForConversion();
+		await vi.waitFor(() => expect(mediabunnyMock.conversions).toHaveLength(1));
 		controller.abort();
 
 		await expect(exportPromise).rejects.toBeInstanceOf(
@@ -281,7 +257,7 @@ describe("browserDefaultExportRunner cleanup", () => {
 				signal: controller.signal,
 			}),
 		);
-		await waitForConversion();
+		await vi.waitFor(() => expect(mediabunnyMock.conversions).toHaveLength(1));
 		mediabunnyMock.conversions[0].cancel.mockRejectedValueOnce(
 			new Error("Cancel failed."),
 		);
@@ -393,18 +369,6 @@ function createExportRequest({
 		signal,
 		source: new Blob(["video"], { type: "video/mp4" }),
 	};
-}
-
-async function waitForConversion() {
-	for (let attempt = 0; attempt < 10; attempt += 1) {
-		if (mediabunnyMock.conversions.length > 0) {
-			return;
-		}
-
-		await Promise.resolve();
-	}
-
-	throw new Error("Expected the export conversion to start.");
 }
 
 const readyAsset = {

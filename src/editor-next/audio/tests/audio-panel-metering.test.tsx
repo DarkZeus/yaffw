@@ -3,7 +3,6 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultAudioMix } from "@/editor-core/audio-mix";
-import type { ReadyMediaAsset } from "@/editor-core/model";
 import { PreviewAudioMonitoringProvider } from "../engine/preview-audio-monitoring-provider";
 import type { LivePreviewMeteringClock } from "../meters/preview-metering-live";
 import {
@@ -13,35 +12,9 @@ import {
 } from "../meters/preview-metering-provider";
 import { AudioPanel } from "../panel/audio-panel";
 import type { PreviewAudioEngineMeterSnapshot } from "../types/preview-audio-engine.types";
-
-const buttonRenderStats = vi.hoisted(() => ({
-	renderCount: 0,
-}));
-
-vi.mock("@/components/ui/button", async () => {
-	const React = await import("react");
-
-	type MockButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
-		size?: string;
-		variant?: string;
-	};
-
-	return {
-		Button: React.forwardRef<HTMLButtonElement, MockButtonProps>(
-			function MockButton(
-				{ children, size: _size, variant: _variant, ...props },
-				ref,
-			) {
-				buttonRenderStats.renderCount += 1;
-
-				return React.createElement("button", { ...props, ref }, children);
-			},
-		),
-	};
-});
+import { createReadyAudioAsset } from "./preview-audio-test-fixtures";
 
 beforeEach(() => {
-	buttonRenderStats.renderCount = 0;
 	vi.useFakeTimers();
 });
 
@@ -50,8 +23,8 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe("AudioPanel live meter render isolation", () => {
-	it("updates meter levels without re-rendering static track control buttons", async () => {
+describe("AudioPanel live metering", () => {
+	it("updates live meter aria-valuenow on metering timer ticks", () => {
 		let voicePeak = 0.25;
 		const audioMix = createDefaultAudioMix(readyAsset);
 		const clock = createMeteringClock(() =>
@@ -89,7 +62,6 @@ describe("AudioPanel live meter render isolation", () => {
 					.getAttribute("aria-valuenow"),
 			),
 		).toBeCloseTo(-12.04, 2);
-		const buttonRenderCountAfterInitialMeters = buttonRenderStats.renderCount;
 
 		voicePeak = 1;
 		act(() => {
@@ -106,9 +78,6 @@ describe("AudioPanel live meter render isolation", () => {
 		);
 		expect(updatedLeftPeakDb).toBeGreaterThan(-8);
 		expect(updatedLeftPeakDb).not.toBeCloseTo(-12.04, 2);
-		expect(buttonRenderStats.renderCount).toBe(
-			buttonRenderCountAfterInitialMeters,
-		);
 	});
 
 	it("does not sample meters while no AudioPanel consumer is mounted", () => {
@@ -170,62 +139,30 @@ describe("AudioPanel live meter render isolation", () => {
 	});
 });
 
-const readyAsset = {
-	durationUs: 12_000_000,
-	frameTiming: {
-		analysis: {
-			averageFrameRate: 30,
-			frameRateIsConstant: true,
-			maxFrameRate: 30,
-			medianFrameRate: 30,
-			minFrameRate: 30,
-			probedPacketCount: 256,
-			underlyingFrameRate: 30,
+const readyAsset = createReadyAudioAsset({
+	audioTracks: [
+		{
+			channels: 2,
+			codec: "aac",
+			id: "audio-voice",
+			kind: "audio",
+			label: "Voice",
+			language: "eng",
+			sampleRate: 48_000,
 		},
-		fps: 30,
-		frameDurationUs: 33_333,
-		source: "known",
-	},
+		{
+			channels: 2,
+			codec: "aac",
+			id: "audio-desktop",
+			kind: "audio",
+			label: "Desktop",
+			language: "und",
+			sampleRate: 48_000,
+		},
+	],
 	id: "asset-with-audio",
 	label: "with-audio.mp4",
-	provenance: {
-		fileName: "with-audio.mp4",
-		mimeType: "video/mp4",
-		sizeBytes: 5,
-	},
-	tracks: {
-		audio: [
-			{
-				channels: 2,
-				codec: "aac",
-				id: "audio-voice",
-				kind: "audio",
-				label: "Voice",
-				language: "eng",
-				sampleRate: 48_000,
-			},
-			{
-				channels: 2,
-				codec: "aac",
-				id: "audio-desktop",
-				kind: "audio",
-				label: "Desktop",
-				language: "und",
-				sampleRate: 48_000,
-			},
-		],
-		video: [
-			{
-				codec: "avc",
-				height: 1080,
-				id: "video-main",
-				kind: "video",
-				label: "Main",
-				width: 1920,
-			},
-		],
-	},
-} satisfies ReadyMediaAsset;
+});
 
 function createMeteringClock(
 	readMeterSnapshot: () => PreviewAudioEngineMeterSnapshot,

@@ -11,6 +11,8 @@ import { createDefaultOutputSettings } from "./model";
 import { resolveOutputPlan } from "./output-settings";
 import { evaluateRuntimeSupport } from "./runtime-capabilities";
 import {
+	type EditorSessionState,
+	type ReadySession,
 	canChangeEditingDecisions,
 	canCloseEditorSession,
 	createInitialEditorSession,
@@ -18,73 +20,77 @@ import {
 } from "./session";
 
 describe("editor-next session runtime gate", () => {
-	it("moves a supported session through loading, ready asset, failure, and confirmed close back to empty", () => {
-		const runtime = evaluateRuntimeSupport({
+	it("starts in unsupported-runtime when capabilities are missing and blocks import.started", () => {
+		const unsupportedRuntime = evaluateRuntimeSupport({
 			fileApi: true,
 			mediaSource: true,
 			objectUrl: true,
-			videoDecoder: true,
-			videoEncoder: true,
+			videoDecoder: false,
+			videoEncoder: false,
 		});
-		const empty = createInitialEditorSession(runtime);
+		const initial = createInitialEditorSession(unsupportedRuntime);
 
-		expect(empty.status).toBe("empty");
-		expect(empty.importEnabled).toBe(true);
+		expect(initial).toMatchObject({
+			importEnabled: false,
+			message: expect.any(String),
+			status: "unsupported-runtime",
+		});
+		expect(
+			editorSessionReducer(initial, {
+				draft: localDraft,
+				type: "import.started",
+			}),
+		).toBe(initial);
+		expect(canChangeEditingDecisions(initial)).toBe(false);
+		expect(canCloseEditorSession(initial)).toBe(false);
+	});
+
+	it("moves a supported session through loading, ready asset, failure, replacement, and confirmed close back to empty", () => {
+		const empty = createInitialEditorSession(supportedRuntime);
+		expect(empty).toMatchObject({ importEnabled: true, status: "empty" });
 
 		const loading = editorSessionReducer(empty, {
 			draft: localDraft,
 			type: "import.started",
 		});
-
-		expect(loading.status).toBe("loading");
-		if (loading.status !== "loading") {
-			throw new Error(`Expected loading, got ${loading.status}`);
-		}
-
-		expect(loading.importEnabled).toBe(false);
-		expect(loading.draft.label).toBe("clip.mp4");
-
-		const ready = editorSessionReducer(loading, {
-			asset: readyAsset,
-			selection: defaultSelection,
-			draftId: localDraft.id,
-			type: "asset.ready",
+		expect(loading).toMatchObject({
+			draft: localDraft,
+			importEnabled: false,
+			status: "loading",
 		});
 
-		expect(ready.status).toBe("ready");
-		if (ready.status !== "ready") {
-			throw new Error(`Expected ready, got ${ready.status}`);
-		}
-
+		const ready = expectReady(
+			editorSessionReducer(loading, {
+				asset: readyAsset,
+				draftId: localDraft.id,
+				selection: defaultSelection,
+				type: "asset.ready",
+			}),
+		);
 		expect(ready.asset).toBe(readyAsset);
 		expect(ready.selection).toBe(defaultSelection);
 
 		const failed = editorSessionReducer(loading, {
+			draftId: localDraft.id,
 			message: "The media asset could not be analyzed.",
 			technicalDetails: "No readable duration was found.",
-			draftId: localDraft.id,
 			type: "import.failed",
 		});
-
-		expect(failed.status).toBe("failure");
-		if (failed.status !== "failure") {
-			throw new Error(`Expected failure, got ${failed.status}`);
-		}
-
-		expect(failed.message).toBe("The media asset could not be analyzed.");
-		expect(failed.technicalDetails).toBe("No readable duration was found.");
+		expect(failed).toMatchObject({
+			importEnabled: true,
+			message: "The media asset could not be analyzed.",
+			status: "failure",
+			technicalDetails: "No readable duration was found.",
+		});
 
 		const retryLoading = editorSessionReducer(failed, {
 			draft: localDraft,
 			type: "import.started",
 		});
-
-		expect(retryLoading.status).toBe("loading");
-		if (retryLoading.status !== "loading") {
-			throw new Error(`Expected loading, got ${retryLoading.status}`);
-		}
-
-		expect(retryLoading.draft).toBe(localDraft);
+		expect(retryLoading).toMatchObject({
+			draft: localDraft,
+			status: "loading",
+		});
 
 		const replacementDraft = { ...localDraft, id: "replacement-draft" };
 		const replacement = editorSessionReducer(loading, {
@@ -112,248 +118,238 @@ describe("editor-next session runtime gate", () => {
 		).toBe(replacement);
 
 		const closed = editorSessionReducer(ready, { type: "session.closed" });
-
-		expect(closed.status).toBe("empty");
-		expect(closed.importEnabled).toBe(true);
+		expect(closed).toMatchObject({ importEnabled: true, status: "empty" });
 	});
 
-	it("sets selection boundaries from explicit playhead events without storing playhead state", () => {
-		const runtime = evaluateRuntimeSupport({
-			fileApi: true,
-			mediaSource: true,
-			objectUrl: true,
-			videoDecoder: true,
-			videoEncoder: true,
-		});
-		const ready = editorSessionReducer(
-			editorSessionReducer(createInitialEditorSession(runtime), {
-				draft: localDraft,
-				type: "import.started",
-			}),
-			{
-				asset: readyAsset,
-				selection: {
-					endUs: 800_000,
-					startUs: 200_000,
+	it.each([
+		{
+			expectedEndSelection: { endUs: 33_333, startUs: 0 },
+			expectedStartSelection: { endUs: 823_333, startUs: 790_000 },
+			frameTiming: readyAsset.frameTiming,
+			label: "known 30fps frame duration",
+		},
+		{
+			expectedEndSelection: { endUs: 42_553, startUs: 0 },
+			expectedStartSelection: { endUs: 832_553, startUs: 790_000 },
+			frameTiming: {
+				analysis: {
+					averageFrameRate: 22,
+					frameRateIsConstant: false,
+					maxFrameRate: 40,
+					medianFrameRate: 23.5,
+					minFrameRate: 12,
+					probedPacketCount: 256,
+					underlyingFrameRate: null,
 				},
-				draftId: localDraft.id,
-				type: "asset.ready",
+				fps: 23.5,
+				frameDurationUs: 42_553,
+				reason: "No consistent underlying frame rate was detected.",
+				source: "estimated" as const,
 			},
-		);
+			label: "measured non-30 estimated frame duration",
+		},
+	])(
+		"enforces minimum selection duration and atomic replacement using $label",
+		({ expectedEndSelection, expectedStartSelection, frameTiming }) => {
+			const ready = createReadySessionWithAsset(
+				{ ...readyAsset, frameTiming },
+				{ endUs: 800_000, startUs: 200_000 },
+			);
 
-		expect(ready.status).toBe("ready");
-		if (ready.status !== "ready") {
-			throw new Error(`Expected ready, got ${ready.status}`);
-		}
+			const startFromPlayhead = expectReady(
+				editorSessionReducer(ready, {
+					playheadUs: 790_000,
+					type: "selection.start.setFromPlayhead",
+				}),
+			);
+			expect(startFromPlayhead.selection).toEqual(expectedStartSelection);
 
-		const startFromPlayhead = editorSessionReducer(ready, {
-			playheadUs: 790_000,
-			type: "selection.start.setFromPlayhead",
-		});
+			const endFromPlayhead = expectReady(
+				editorSessionReducer(startFromPlayhead, {
+					playheadUs: 0,
+					type: "selection.end.setFromPlayhead",
+				}),
+			);
+			expect(endFromPlayhead.selection).toEqual(expectedEndSelection);
 
-		expect(startFromPlayhead.status).toBe("ready");
-		if (startFromPlayhead.status !== "ready") {
-			throw new Error(`Expected ready, got ${startFromPlayhead.status}`);
-		}
+			const clampedReplace = expectReady(
+				editorSessionReducer(ready, {
+					selection: { endUs: 1, startUs: 0 },
+					type: "selection.replaced",
+				}),
+			);
+			expect(clampedReplace.selection).toEqual(expectedEndSelection);
 
-		expect(startFromPlayhead.selection).toEqual({
-			endUs: 823_333,
-			startUs: 790_000,
-		});
-		expect("playheadUs" in startFromPlayhead).toBe(false);
-
-		const endFromPlayhead = editorSessionReducer(startFromPlayhead, {
-			playheadUs: 0,
-			type: "selection.end.setFromPlayhead",
-		});
-
-		expect(endFromPlayhead.status).toBe("ready");
-		if (endFromPlayhead.status !== "ready") {
-			throw new Error(`Expected ready, got ${endFromPlayhead.status}`);
-		}
-
-		expect(endFromPlayhead.selection).toEqual({
-			endUs: 33_333,
-			startUs: 0,
-		});
-		expect("playheadUs" in endFromPlayhead).toBe(false);
-	});
-
-	it("preserves a measured non-30 estimated frame as the minimum selection duration", () => {
-		const ready = createReadySession({ startUs: 200_000, endUs: 800_000 });
-		if (ready.status !== "ready") throw new Error("Expected ready session");
-		const estimated = {
-			...ready,
-			asset: {
-				...ready.asset,
-				frameTiming: {
-					analysis: {
-						averageFrameRate: 22,
-						frameRateIsConstant: false,
-						maxFrameRate: 40,
-						medianFrameRate: 23.5,
-						minFrameRate: 12,
-						probedPacketCount: 256,
-						underlyingFrameRate: null,
-					},
-					fps: 23.5,
-					frameDurationUs: 42_553,
-					reason: "No consistent underlying frame rate was detected.",
-					source: "estimated" as const,
-				},
-			},
-		};
-		const start = editorSessionReducer(estimated, {
-			playheadUs: 790_000,
-			type: "selection.start.setFromPlayhead",
-		});
-		expect(start.status).toBe("ready");
-		if (start.status !== "ready") throw new Error("Expected ready session");
-		expect(start.selection).toEqual({ startUs: 790_000, endUs: 832_553 });
-		const end = editorSessionReducer(start, {
-			playheadUs: 0,
-			type: "selection.end.setFromPlayhead",
-		});
-		expect(end.status).toBe("ready");
-		if (end.status !== "ready") throw new Error("Expected ready session");
-		expect(end.selection).toEqual({ startUs: 0, endUs: 42_553 });
-		const replacement = editorSessionReducer(estimated, {
-			selection: { startUs: 0, endUs: 1 },
-			type: "selection.replaced",
-		});
-		expect(replacement.status).toBe("ready");
-		if (replacement.status !== "ready")
-			throw new Error("Expected ready session");
-		expect(replacement.selection).toEqual({ startUs: 0, endUs: 42_553 });
-	});
-
-	it("moves and resets the committed selection without introducing preview state", () => {
-		const runtime = evaluateRuntimeSupport({
-			fileApi: true,
-			mediaSource: true,
-			objectUrl: true,
-			videoDecoder: true,
-			videoEncoder: true,
-		});
-		const ready = editorSessionReducer(
-			editorSessionReducer(createInitialEditorSession(runtime), {
-				draft: localDraft,
-				type: "import.started",
-			}),
-			{
-				asset: readyAsset,
-				selection: {
-					endUs: 600_000,
-					startUs: 200_000,
-				},
-				draftId: localDraft.id,
-				type: "asset.ready",
-			},
-		);
-
-		expect(ready.status).toBe("ready");
-		if (ready.status !== "ready") {
-			throw new Error(`Expected ready, got ${ready.status}`);
-		}
-
-		const moved = editorSessionReducer(ready, {
-			deltaUs: 700_000,
-			type: "selection.range.moved",
-		});
-
-		expect(moved.status).toBe("ready");
-		if (moved.status !== "ready") {
-			throw new Error(`Expected ready, got ${moved.status}`);
-		}
-
-		expect(moved.selection).toEqual({
-			endUs: 1_000_000,
-			startUs: 600_000,
-		});
-		expect("playheadUs" in moved).toBe(false);
-
-		const reset = editorSessionReducer(moved, { type: "selection.reset" });
-
-		expect(reset.status).toBe("ready");
-		if (reset.status !== "ready") {
-			throw new Error(`Expected ready, got ${reset.status}`);
-		}
-
-		expect(reset.selection).toEqual({
-			endUs: 1_000_000,
-			startUs: 0,
-		});
-		expect("playheadUs" in reset).toBe(false);
-	});
-
-	it("replaces the committed selection atomically for chapter jumps", () => {
-		const ready = createReadySession({
-			endUs: 500_000,
-			startUs: 100_000,
-		});
-
-		const replaced = editorSessionReducer(ready, {
-			selection: {
+			const chapterJump = expectReady(
+				editorSessionReducer(ready, {
+					selection: { endUs: 900_000, startUs: 700_000 },
+					type: "selection.replaced",
+				}),
+			);
+			expect(chapterJump.selection).toEqual({
 				endUs: 900_000,
 				startUs: 700_000,
-			},
-			type: "selection.replaced",
-		});
+			});
+		},
+	);
 
-		expect(replaced.status).toBe("ready");
-		if (replaced.status !== "ready") {
-			throw new Error(`Expected ready, got ${replaced.status}`);
-		}
+	it("moves and resets the committed selection", () => {
+		const ready = createReadySession({ endUs: 600_000, startUs: 200_000 });
 
-		expect(replaced.selection).toEqual({
-			endUs: 900_000,
-			startUs: 700_000,
-		});
-		expect("playheadUs" in replaced).toBe(false);
+		const moved = expectReady(
+			editorSessionReducer(ready, {
+				deltaUs: 700_000,
+				type: "selection.range.moved",
+			}),
+		);
+		expect(moved.selection).toEqual({ endUs: 1_000_000, startUs: 600_000 });
+
+		const reset = expectReady(
+			editorSessionReducer(moved, { type: "selection.reset" }),
+		);
+		expect(reset.selection).toEqual({ endUs: 1_000_000, startUs: 0 });
 	});
 
-	it("starts an export from a valid review and locks editing decisions until it settles", () => {
-		const ready = createReadySession({
-			endUs: 800_000,
-			startUs: 200_000,
+	it("applies audio track include, channelMode, and volume mutations and resets settled exports to reviewing", () => {
+		const ready = createReadySessionWithAsset(readyAssetWithAudio);
+
+		const excluded = expectReady(
+			editorSessionReducer(ready, {
+				include: false,
+				trackId: "audio-1",
+				type: "audio.track.include.set",
+			}),
+		);
+		expect(excluded.audioMix.tracks["audio-1"]?.include).toBe(false);
+
+		const routed = expectReady(
+			editorSessionReducer(excluded, {
+				channelMode: "use-left-as-mono",
+				trackId: "audio-1",
+				type: "audio.track.channelMode.set",
+			}),
+		);
+		expect(routed.audioMix.tracks["audio-1"]?.channelMode).toBe(
+			"use-left-as-mono",
+		);
+
+		const scaled = expectReady(
+			editorSessionReducer(routed, {
+				trackId: "audio-1",
+				type: "audio.track.volume.set",
+				volumePercent: 142.4,
+			}),
+		);
+		// Volume is clamped to [0, 100]; 142.4 clamps to 100 (no-op from default 100).
+		expect(scaled).toBe(routed);
+
+		const attenuated = expectReady(
+			editorSessionReducer(routed, {
+				trackId: "audio-1",
+				type: "audio.track.volume.set",
+				volumePercent: 45.6,
+			}),
+		);
+		expect(attenuated.audioMix.tracks["audio-1"]?.volumePercent).toBe(46);
+
+		// Unknown track IDs are ignored without allocating new state.
+		expect(
+			editorSessionReducer(attenuated, {
+				include: false,
+				trackId: "missing-track",
+				type: "audio.track.include.set",
+			}),
+		).toBe(attenuated);
+
+		// Each settled export outcome resets to reviewing after an audio edit.
+		const exporting = startExport(ready);
+		const settledSessions = [
+			expectReady(
+				editorSessionReducer(exporting, {
+					generatedMedia,
+					jobId: "export-1",
+					type: "export.succeeded",
+				}),
+			),
+			expectReady(
+				editorSessionReducer(exporting, {
+					jobId: "export-1",
+					message: "Export failed.",
+					type: "export.failed",
+				}),
+			),
+			expectReady(
+				editorSessionReducer(exporting, {
+					jobId: "export-1",
+					type: "export.cancelled",
+				}),
+			),
+		];
+		const mutations = [
+			{ include: false, trackId: "audio-1", type: "audio.track.include.set" },
+			{
+				channelMode: "average-to-mono",
+				trackId: "audio-1",
+				type: "audio.track.channelMode.set",
+			},
+			{ trackId: "audio-1", type: "audio.track.volume.set", volumePercent: 50 },
+		] as const;
+
+		settledSessions.forEach((settled, index) => {
+			const updated = expectReady(
+				editorSessionReducer(settled, mutations[index]),
+			);
+			expect(updated.export).toEqual({ status: "reviewing" });
 		});
 
-		const exporting = editorSessionReducer(ready, {
-			jobId: "export-1",
-			review: reviewForSession(ready),
-			type: "export.started",
+		// Audio edits are blocked while an export is running.
+		for (const action of mutations) {
+			expect(editorSessionReducer(exporting, action)).toBe(exporting);
+		}
+	});
+
+	it("starts an export from a valid review, locks edits and close while running, and ignores late progress after cancellation request", () => {
+		const ready = createReadySession({ endUs: 800_000, startUs: 200_000 });
+		const exporting = startExport(ready);
+
+		expect(exporting.export).toMatchObject({
+			job: { cancellation: "available", id: "export-1" },
+			status: "running",
 		});
-
-		expect(exporting.status).toBe("ready");
-		if (exporting.status !== "ready") {
-			throw new Error(`Expected ready, got ${exporting.status}`);
-		}
-
-		expect(exporting.export.status).toBe("running");
-		if (exporting.export.status !== "running") {
-			throw new Error(`Expected running, got ${exporting.export.status}`);
-		}
-
-		expect(exporting.export.job.id).toBe("export-1");
-		expect(exporting.export.job.cancellation).toBe("available");
 		expect(canChangeEditingDecisions(exporting)).toBe(false);
 		expect(canCloseEditorSession(exporting)).toBe(false);
+		expect(editorSessionReducer(exporting, { type: "session.closed" })).toBe(
+			exporting,
+		);
 
-		const cancelling = editorSessionReducer(exporting, {
-			jobId: "export-1",
-			type: "export.cancellation-requested",
-		});
-		expect(cancelling).toMatchObject({
-			export: { status: "running", job: { cancellation: "requested" } },
+		const cancelling = expectReady(
+			editorSessionReducer(exporting, {
+				jobId: "export-1",
+				type: "export.cancellation-requested",
+			}),
+		);
+		expect(cancelling.export).toMatchObject({
+			job: { cancellation: "requested" },
+			status: "running",
 		});
 		expect(canChangeEditingDecisions(cancelling)).toBe(false);
 		expect(canCloseEditorSession(cancelling)).toBe(false);
-		const ignoredSelectionEdit = editorSessionReducer(cancelling, {
-			playheadUs: 400_000,
-			type: "selection.start.setFromPlayhead",
-		});
-
-		expect(ignoredSelectionEdit).toBe(cancelling);
+		expect(editorSessionReducer(cancelling, { type: "session.closed" })).toBe(
+			cancelling,
+		);
+		expect(
+			editorSessionReducer(cancelling, {
+				playheadUs: 400_000,
+				type: "selection.start.setFromPlayhead",
+			}),
+		).toBe(cancelling);
+		expect(
+			editorSessionReducer(cancelling, {
+				jobId: "export-1",
+				progress: { completedRatio: 0.8, phase: "encoding" },
+				type: "export.progressed",
+			}),
+		).toBe(cancelling);
 		expect(
 			editorSessionReducer(cancelling, {
 				generatedMedia,
@@ -365,27 +361,24 @@ describe("editor-next session runtime gate", () => {
 
 	it("owns Output settings as editing decisions and blocks changes while export is running", () => {
 		const ready = createReadySession();
-
 		expect(ready.outputSettings).toEqual(createDefaultOutputSettings());
 
 		const changedOutputSettings = downscaledOutputSettings();
-		const changed = editorSessionReducer(ready, {
-			outputSettings: changedOutputSettings,
-			type: "output-settings.applied",
-		});
-
-		expect(changed.status).toBe("ready");
-		if (changed.status !== "ready") {
-			throw new Error(`Expected ready, got ${changed.status}`);
-		}
+		const changed = expectReady(
+			editorSessionReducer(ready, {
+				outputSettings: changedOutputSettings,
+				type: "output-settings.applied",
+			}),
+		);
 		expect(changed.outputSettings).toEqual(changedOutputSettings);
 		expect(changed.export).toEqual({ status: "reviewing" });
 
-		const unchanged = editorSessionReducer(changed, {
-			outputSettings: downscaledOutputSettings(),
-			type: "output-settings.applied",
-		});
-		expect(unchanged).toBe(changed);
+		expect(
+			editorSessionReducer(changed, {
+				outputSettings: downscaledOutputSettings(),
+				type: "output-settings.applied",
+			}),
+		).toBe(changed);
 
 		const exporting = startExport(changed);
 		expect(
@@ -399,142 +392,98 @@ describe("editor-next session runtime gate", () => {
 	it("tracks export progress and successful generated media without automatic delivery", () => {
 		const exporting = startExport(createReadySession());
 
-		const progressed = editorSessionReducer(exporting, {
-			jobId: "export-1",
-			progress: {
-				completedRatio: 0.5,
-				phase: "encoding",
-			},
-			type: "export.progressed",
+		const progressed = expectReady(
+			editorSessionReducer(exporting, {
+				jobId: "export-1",
+				progress: { completedRatio: 0.5, phase: "encoding" },
+				type: "export.progressed",
+			}),
+		);
+		expect(progressed.export).toMatchObject({
+			job: { progress: { completedRatio: 0.5, phase: "encoding" } },
+			status: "running",
 		});
 
-		expect(progressed.status).toBe("ready");
-		if (progressed.status !== "ready") {
-			throw new Error(`Expected ready, got ${progressed.status}`);
-		}
-		expect(progressed.export.status).toBe("running");
-		if (progressed.export.status !== "running") {
-			throw new Error(`Expected running, got ${progressed.export.status}`);
-		}
-
-		expect(progressed.export.job.progress).toEqual({
-			completedRatio: 0.5,
-			phase: "encoding",
-		});
-
-		const succeeded = editorSessionReducer(progressed, {
+		const succeeded = expectReady(
+			editorSessionReducer(progressed, {
+				generatedMedia,
+				jobId: "export-1",
+				type: "export.succeeded",
+			}),
+		);
+		expect(succeeded.export).toMatchObject({
+			delivered: false,
 			generatedMedia,
-			jobId: "export-1",
-			type: "export.succeeded",
+			status: "succeeded",
 		});
 
-		expect(succeeded.status).toBe("ready");
-		if (succeeded.status !== "ready") {
-			throw new Error(`Expected ready, got ${succeeded.status}`);
-		}
-		expect(succeeded.export.status).toBe("succeeded");
-		if (succeeded.export.status !== "succeeded") {
-			throw new Error(`Expected succeeded, got ${succeeded.export.status}`);
-		}
-
-		expect(succeeded.export.generatedMedia).toBe(generatedMedia);
-		expect(succeeded.export.delivered).toBe(false);
-
-		const delivered = editorSessionReducer(succeeded, {
-			generatedMediaId: generatedMedia.id,
-			type: "generated-media.delivered",
+		const delivered = expectReady(
+			editorSessionReducer(succeeded, {
+				generatedMediaId: generatedMedia.id,
+				type: "generated-media.delivered",
+			}),
+		);
+		expect(delivered.export).toMatchObject({
+			delivered: true,
+			status: "succeeded",
 		});
-
-		expect(delivered.status).toBe("ready");
-		if (delivered.status !== "ready") {
-			throw new Error(`Expected ready, got ${delivered.status}`);
-		}
-		expect(delivered.export.status).toBe("succeeded");
-		if (delivered.export.status !== "succeeded") {
-			throw new Error(`Expected succeeded, got ${delivered.export.status}`);
-		}
-		expect(delivered.export.delivered).toBe(true);
 	});
 
 	it("keeps the active media asset and editing decisions after export failure or cancellation", () => {
-		const ready = createReadySession({
-			endUs: 900_000,
-			startUs: 300_000,
-		});
+		const ready = createReadySession({ endUs: 900_000, startUs: 300_000 });
 		const exporting = startExport(ready);
 
-		const failed = editorSessionReducer(exporting, {
-			jobId: "export-1",
-			message: "Default export failed.",
-			technicalDetails: "Encoder rejected the source video.",
-			type: "export.failed",
-		});
-
-		expect(failed.status).toBe("ready");
-		if (failed.status !== "ready") {
-			throw new Error(`Expected ready, got ${failed.status}`);
-		}
-		expect(failed.asset).toBe(readyAsset);
-		expect(failed.selection).toEqual({
-			endUs: 900_000,
-			startUs: 300_000,
-		});
-		expect(failed.export.status).toBe("failed");
-		if (failed.export.status !== "failed") {
-			throw new Error(`Expected failed, got ${failed.export.status}`);
-		}
-		expect(failed.export.message).toBe("Default export failed.");
-		expect(failed.export.technicalDetails).toBe(
-			"Encoder rejected the source video.",
+		const failed = expectReady(
+			editorSessionReducer(exporting, {
+				jobId: "export-1",
+				message: "Default export failed.",
+				technicalDetails: "Encoder rejected the source video.",
+				type: "export.failed",
+			}),
 		);
-
-		const cancelled = editorSessionReducer(exporting, {
-			jobId: "export-1",
-			type: "export.cancelled",
+		expect(failed.asset).toBe(readyAsset);
+		expect(failed.selection).toEqual({ endUs: 900_000, startUs: 300_000 });
+		expect(failed.export).toMatchObject({
+			message: "Default export failed.",
+			status: "failed",
+			technicalDetails: "Encoder rejected the source video.",
 		});
 
-		expect(cancelled.status).toBe("ready");
-		if (cancelled.status !== "ready") {
-			throw new Error(`Expected ready, got ${cancelled.status}`);
-		}
+		const cancelled = expectReady(
+			editorSessionReducer(exporting, {
+				jobId: "export-1",
+				type: "export.cancelled",
+			}),
+		);
 		expect(cancelled.asset).toBe(readyAsset);
-		expect(cancelled.selection).toEqual({
-			endUs: 900_000,
-			startUs: 300_000,
-		});
-		expect(cancelled.export.status).toBe("cancelled");
+		expect(cancelled.selection).toEqual({ endUs: 900_000, startUs: 300_000 });
+		expect(cancelled.export).toMatchObject({ status: "cancelled" });
 	});
 
 	it("ignores stale export events after a failed job is retried", () => {
-		const retrying = editorSessionReducer(
+		const failed = expectReady(
 			editorSessionReducer(startExport(createReadySession()), {
 				jobId: "export-1",
 				message: "Default export failed.",
 				type: "export.failed",
 			}),
-			{
-				jobId: "export-2",
-				review: reviewForSession(createReadySession()),
-				type: "export.started",
-			},
 		);
-
-		expect(retrying.status).toBe("ready");
-		if (retrying.status !== "ready") {
-			throw new Error(`Expected ready, got ${retrying.status}`);
-		}
-		expect(retrying.export.status).toBe("running");
-		if (retrying.export.status !== "running") {
-			throw new Error(`Expected running, got ${retrying.export.status}`);
-		}
+		const retrying = expectReady(
+			editorSessionReducer(failed, {
+				jobId: "export-2",
+				review: reviewForSession(failed),
+				type: "export.started",
+			}),
+		);
+		expect(retrying.export).toMatchObject({
+			job: { id: "export-2" },
+			status: "running",
+		});
 
 		expect(
 			editorSessionReducer(retrying, {
 				jobId: "export-1",
-				progress: {
-					completedRatio: 0.95,
-					phase: "muxing",
-				},
+				progress: { completedRatio: 0.95, phase: "muxing" },
 				type: "export.progressed",
 			}),
 		).toBe(retrying);
@@ -566,32 +515,17 @@ describe("editor-next session runtime gate", () => {
 			startUs: 100_000,
 		});
 
-		const ignoredStart = editorSessionReducer(invalidReviewReady, {
-			jobId: "export-invalid",
-			review: reviewForSession(invalidReviewReady),
-			type: "export.started",
-		});
-
-		expect(ignoredStart).toBe(invalidReviewReady);
+		expect(
+			editorSessionReducer(invalidReviewReady, {
+				jobId: "export-invalid",
+				review: reviewForSession(invalidReviewReady),
+				type: "export.started",
+			}),
+		).toBe(invalidReviewReady);
 	});
 
 	it("short-circuits identical selection and audio track updates to preserve state identity", () => {
-		const assetWithAudio = {
-			...readyAsset,
-			tracks: {
-				...readyAsset.tracks,
-				audio: [
-					{
-						channels: 2,
-						codec: "aac",
-						id: "audio-1",
-						kind: "audio" as const,
-						sampleRate: 48_000,
-					},
-				],
-			},
-		} satisfies ReadyMediaAsset;
-		const ready = createReadySessionWithAsset(assetWithAudio, {
+		const ready = createReadySessionWithAsset(readyAssetWithAudio, {
 			endUs: 800_000,
 			startUs: 200_000,
 		});
@@ -620,7 +554,7 @@ describe("editor-next session runtime gate", () => {
 				type: "selection.replaced",
 			}),
 		).toBe(ready);
-		const fullAssetReady = createReadySessionWithAsset(assetWithAudio);
+		const fullAssetReady = createReadySessionWithAsset(readyAssetWithAudio);
 		expect(
 			editorSessionReducer(fullAssetReady, {
 				type: "selection.reset",
@@ -650,6 +584,15 @@ describe("editor-next session runtime gate", () => {
 		).toBe(ready);
 	});
 });
+
+function expectReady(state: EditorSessionState): ReadySession {
+	expect(state.status).toBe("ready");
+	if (state.status !== "ready") {
+		throw new Error(`Expected ready, got ${state.status}`);
+	}
+
+	return state;
+}
 
 const localDraft = {
 	id: "draft-1",
@@ -695,6 +638,22 @@ const readyAsset = {
 				id: "video-1",
 				kind: "video",
 				width: 1920,
+			},
+		],
+	},
+} satisfies ReadyMediaAsset;
+
+const readyAssetWithAudio = {
+	...readyAsset,
+	tracks: {
+		...readyAsset.tracks,
+		audio: [
+			{
+				channels: 2,
+				codec: "aac",
+				id: "audio-1",
+				kind: "audio" as const,
+				sampleRate: 48_000,
 			},
 		],
 	},
@@ -750,37 +709,30 @@ function createReadySessionWithAsset(
 	asset: ReadyMediaAsset,
 	selection: Selection = defaultSelection,
 ) {
-	const ready = editorSessionReducer(
-		editorSessionReducer(createInitialEditorSession(supportedRuntime), {
-			draft: localDraft,
-			type: "import.started",
-		}),
-		{
-			asset,
-			selection,
-			draftId: localDraft.id,
-			type: "asset.ready",
-		},
+	return expectReady(
+		editorSessionReducer(
+			editorSessionReducer(createInitialEditorSession(supportedRuntime), {
+				draft: localDraft,
+				type: "import.started",
+			}),
+			{
+				asset,
+				draftId: localDraft.id,
+				selection,
+				type: "asset.ready",
+			},
+		),
 	);
-
-	if (ready.status !== "ready") {
-		throw new Error(`Expected ready, got ${ready.status}`);
-	}
-
-	return ready;
 }
 
-function startExport(ready: ReturnType<typeof createReadySession>) {
-	const exporting = editorSessionReducer(ready, {
-		jobId: "export-1",
-		review: reviewForSession(ready),
-		type: "export.started",
-	});
-
-	if (exporting.status !== "ready") {
-		throw new Error(`Expected ready, got ${exporting.status}`);
-	}
-
+function startExport(ready: ReadySession) {
+	const exporting = expectReady(
+		editorSessionReducer(ready, {
+			jobId: "export-1",
+			review: reviewForSession(ready),
+			type: "export.started",
+		}),
+	);
 	if (exporting.export.status !== "running") {
 		throw new Error(`Expected running, got ${exporting.export.status}`);
 	}
@@ -788,7 +740,7 @@ function startExport(ready: ReturnType<typeof createReadySession>) {
 	return exporting;
 }
 
-function reviewForSession(ready: ReturnType<typeof createReadySession>) {
+function reviewForSession(ready: ReadySession) {
 	return planDefaultExportCapability({
 		asset: ready.asset,
 		output: resolveOutputPlan({

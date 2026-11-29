@@ -3,7 +3,9 @@ import { createDefaultOutputSettings } from "./model";
 import {
 	type BrowserLocalOutputSupport,
 	getOutputResolutionChoices,
+	isOutputSettings,
 	resolveOutputAudioProfile,
+	resolveOutputQuality,
 	resolveOutputResolution,
 	resolveOutputVideoProfile,
 } from "./output-settings";
@@ -113,6 +115,69 @@ describe("Output settings video profile resolution", () => {
 		});
 	});
 
+	it("rejects an explicit incompatible documented video codec without auto-replacing", () => {
+		const outputSettings = createDefaultOutputSettings();
+		outputSettings.container = {
+			container: "webm",
+			kind: "documented-container",
+		};
+		outputSettings.videoCodec = {
+			codec: "avc",
+			kind: "documented-codec",
+		};
+
+		expect(
+			resolveOutputVideoProfile({
+				asset: {
+					tracks: {
+						audio: [],
+						video: [{ codec: "vp9", id: "video-1", kind: "video" }],
+					},
+				},
+				outputSettings,
+				support,
+			}),
+		).toEqual({
+			error:
+				"No documented video codec can satisfy the selected WebM container.",
+			kind: "invalid",
+		});
+	});
+
+	it.each([
+		["avc1.640028", "mp4", "avc"],
+		[" H264 ", "mp4", "avc"],
+		["hvc1.1.6.L93.B0", "mp4", "hevc"],
+		["hev1.1.6.L93.B0", "mp4", "hevc"],
+		["h265", "mp4", "hevc"],
+		["vp09.00.10.08", "webm", "vp9"],
+		["vp08.00.10.08", "webm", "vp8"],
+		["av01.0.04M.08", "webm", "av1"],
+	])(
+		"normalizes video codec string %s to %s in %s",
+		(rawCodec, container, expectedCodec) => {
+			const outputSettings = createDefaultOutputSettings();
+			outputSettings.container = { container, kind: "documented-container" };
+			outputSettings.videoCodec = { kind: "preserve-source" };
+
+			expect(
+				resolveOutputVideoProfile({
+					asset: {
+						tracks: {
+							audio: [],
+							video: [{ codec: rawCodec, id: "video-1", kind: "video" }],
+						},
+					},
+					outputSettings,
+					support,
+				}),
+			).toMatchObject({
+				kind: "resolved",
+				videoCodec: expectedCodec,
+			});
+		},
+	);
+
 	it("rejects a container that has no documented compatible video codec", () => {
 		const outputSettings = createDefaultOutputSettings();
 		outputSettings.container = {
@@ -199,6 +264,33 @@ describe("Output settings generated audio mix resolution", () => {
 		});
 	});
 
+	it("normalizes mp4a.* audio codec parameter strings to aac", () => {
+		const outputSettings = createDefaultOutputSettings();
+		outputSettings.container = {
+			container: "mp4",
+			kind: "documented-container",
+		};
+		outputSettings.audioCodec = { kind: "preserve-source" };
+
+		expect(
+			resolveOutputAudioProfile({
+				asset: {
+					tracks: {
+						audio: [{ codec: " MP4A.40.2 ", id: "audio-1", kind: "audio" }],
+						video: [],
+					},
+				},
+				audioMix: includedSingleAudioMix,
+				outputSettings,
+				support,
+			}),
+		).toMatchObject({
+			audioCodec: "aac",
+			includedTrackCount: 1,
+			kind: "resolved",
+		});
+	});
+
 	it("replaces an incompatible preserved codec in documented order", () => {
 		const outputSettings = createDefaultOutputSettings();
 		outputSettings.container = {
@@ -224,6 +316,31 @@ describe("Output settings generated audio mix resolution", () => {
 		});
 	});
 
+	it("rejects an explicit incompatible documented audio codec without auto-replacing", () => {
+		const outputSettings = createDefaultOutputSettings();
+		outputSettings.container = {
+			container: "webm",
+			kind: "documented-container",
+		};
+		outputSettings.audioCodec = {
+			codec: "aac",
+			kind: "documented-codec",
+		};
+
+		expect(
+			resolveOutputAudioProfile({
+				asset: singleAacAudioAsset,
+				audioMix: includedSingleAudioMix,
+				outputSettings,
+				support,
+			}),
+		).toEqual({
+			error:
+				"No documented audio codec can satisfy the selected WebM container.",
+			kind: "invalid",
+		});
+	});
+
 	it("plans no output audio track when every source audio track is excluded", () => {
 		expect(
 			resolveOutputAudioProfile({
@@ -245,6 +362,114 @@ describe("Output settings generated audio mix resolution", () => {
 			includedTrackCount: 0,
 			kind: "resolved",
 		});
+	});
+});
+
+describe("resolveOutputQuality", () => {
+	it("accepts preserve-source, documented subjective quality, and positive whole-number bitrates", () => {
+		expect(
+			resolveOutputQuality({
+				mediaKind: "video",
+				setting: { kind: "preserve-source" },
+			}),
+		).toEqual({ kind: "preserve-source" });
+		expect(
+			resolveOutputQuality({
+				mediaKind: "video",
+				setting: { kind: "subjective-quality", quality: "high" },
+			}),
+		).toEqual({ kind: "subjective-quality", quality: "high" });
+		expect(
+			resolveOutputQuality({
+				mediaKind: "audio",
+				setting: { bitrateBps: 192_000, kind: "custom-bitrate" },
+			}),
+		).toEqual({ bitrateBps: 192_000, kind: "custom-bitrate" });
+	});
+
+	it("rejects undocumented subjective qualities and non-positive or non-integer bitrates", () => {
+		expect(
+			resolveOutputQuality({
+				mediaKind: "video",
+				setting: {
+					kind: "subjective-quality",
+					quality: "ultra" as never,
+				},
+			}),
+		).toEqual({
+			error: "Select a documented Mediabunny Subjective quality for video.",
+			kind: "invalid",
+		});
+
+		for (const bitrateBps of [0, -128_000, 128_000.5, Number.NaN, Infinity]) {
+			expect(
+				resolveOutputQuality({
+					mediaKind: "audio",
+					setting: { bitrateBps, kind: "custom-bitrate" },
+				}),
+			).toEqual({
+				error:
+					"Enter a positive whole-number audio bitrate in bits per second.",
+				kind: "invalid",
+			});
+		}
+	});
+});
+
+describe("isOutputSettings", () => {
+	it("accepts valid default and fully customized output settings", () => {
+		expect(isOutputSettings(createDefaultOutputSettings())).toBe(true);
+		expect(
+			isOutputSettings({
+				audioCodec: { kind: "no-audio" },
+				audioQuality: { bitrateBps: 128_000, kind: "custom-bitrate" },
+				container: { container: "webm", kind: "documented-container" },
+				resolution: { height: 720, kind: "target-dimensions", width: 1280 },
+				videoCodec: { codec: "vp9", kind: "documented-codec" },
+				videoQuality: { kind: "subjective-quality", quality: "very-high" },
+			}),
+		).toBe(true);
+	});
+
+	it.each([
+		["null", null],
+		["array", []],
+		[
+			"empty container id",
+			{ container: { container: "", kind: "documented-container" } },
+		],
+		[
+			"empty video codec",
+			{ videoCodec: { codec: "", kind: "documented-codec" } },
+		],
+		["unknown audio codec kind", { audioCodec: { kind: "unknown" } }],
+		[
+			"non-integer resolution",
+			{
+				resolution: { height: 720.5, kind: "target-dimensions", width: 1280 },
+			},
+		],
+		[
+			"zero resolution width",
+			{ resolution: { height: 720, kind: "target-dimensions", width: 0 } },
+		],
+		[
+			"invalid video subjective quality",
+			{ videoQuality: { kind: "subjective-quality", quality: "ultra" } },
+		],
+		[
+			"non-positive audio bitrate",
+			{ audioQuality: { bitrateBps: 0, kind: "custom-bitrate" } },
+		],
+		["missing fields", { container: { kind: "default-output-profile" } }],
+	])("rejects malformed input (%s)", (_label, override) => {
+		const candidate =
+			override && typeof override === "object" && !Array.isArray(override)
+				? "missing" === _label.split(" ")[0]
+					? override
+					: { ...createDefaultOutputSettings(), ...override }
+				: override;
+		expect(isOutputSettings(candidate)).toBe(false);
 	});
 });
 
