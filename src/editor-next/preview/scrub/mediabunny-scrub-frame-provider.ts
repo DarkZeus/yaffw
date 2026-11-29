@@ -59,6 +59,7 @@ export function createMediabunnyScrubFrameProvider(
 	let disposed = false;
 	let fallback: ScrubFrameProvider | null = null;
 	let latestRequestId = 0;
+	let currentMaxOutputDimensionPx = options.maxOutputDimensionPx;
 	let lastPendingRequest: {
 		priority: "final" | "interactive";
 		requestId: number;
@@ -71,7 +72,10 @@ export function createMediabunnyScrubFrameProvider(
 	function activateFallback() {
 		if (disposed || fallback) return;
 		detachFromWorker(false);
-		fallback = createMediabunnyScrubFrameCore(options);
+		fallback = createMediabunnyScrubFrameCore({
+			...options,
+			maxOutputDimensionPx: currentMaxOutputDimensionPx,
+		});
 		if (warmed) {
 			fallback.warm();
 		}
@@ -127,6 +131,9 @@ export function createMediabunnyScrubFrameProvider(
 				}
 				lastPendingRequest = null;
 				options.onFrame({
+					...(message.actualDurationUs !== undefined
+						? { actualDurationUs: message.actualDurationUs }
+						: {}),
 					actualTimestampUs: message.actualTimestampUs,
 					canvas: message.bitmap,
 					owned: true,
@@ -148,6 +155,9 @@ export function createMediabunnyScrubFrameProvider(
 		postToWorker({
 			displayHeight: options.displayHeight,
 			displayWidth: options.displayWidth,
+			...(currentMaxOutputDimensionPx !== undefined
+				? { maxOutputDimensionPx: currentMaxOutputDimensionPx }
+				: {}),
 			sessionId,
 			source: options.source,
 			type: "init",
@@ -198,6 +208,19 @@ export function createMediabunnyScrubFrameProvider(
 				type: "request",
 			});
 			return latestRequestId;
+		},
+		setMaxOutputDimensionPx(maxOutputDimensionPx) {
+			if (disposed) return;
+			currentMaxOutputDimensionPx = maxOutputDimensionPx;
+			if (fallback) {
+				fallback.setMaxOutputDimensionPx?.(maxOutputDimensionPx);
+				return;
+			}
+			postToWorker({
+				maxOutputDimensionPx,
+				sessionId,
+				type: "resize",
+			});
 		},
 		warm() {
 			if (disposed) return;

@@ -12,14 +12,19 @@ import { browserNowMs } from "@/lib/browser-animation-frame";
 import { errorMessage } from "@/lib/error-message";
 import { createMediaSourceFailureBoundary } from "../../media-work/scopes/media-source-failure-boundary";
 import type { ScrubFrameImage } from "./scrub-canvas";
-import { createScrubFrameCache } from "./scrub-frame-cache";
+import {
+	type CachedScrubFrameMatch,
+	createScrubFrameCache,
+} from "./scrub-frame-cache";
 
 const DEFAULT_MAX_OUTPUT_DIMENSION_PX = 1280;
-const EXACT_SETTLE_DELAY_MS = 120;
-const EXACT_PRE_TARGET_CACHE_WINDOW_US = 100_000;
+const DEFAULT_CACHE_BYTE_BUDGET = 96 * 1024 * 1024;
+const EXACT_PRE_TARGET_CACHE_WINDOW_US = 1_500_000;
+const MAX_PRE_TARGET_CACHED_FRAMES = 45;
 const EXACT_PREFETCH_SAMPLE_COUNT = 8;
 
 export type ScrubFrame = {
+	actualDurationUs?: MediaTimeUs;
 	actualTimestampUs: MediaTimeUs;
 	canvas: ScrubFrameImage;
 	/** True when the receiver exclusively owns a transferred ImageBitmap and must close it. */
@@ -41,6 +46,7 @@ export type ScrubFrameProvider = {
 		timestampUs: MediaTimeUs,
 		options?: ScrubFrameRequestOptions,
 	) => number;
+	setMaxOutputDimensionPx?: (maxOutputDimensionPx: number) => void;
 	warm: () => void;
 };
 
@@ -48,6 +54,7 @@ export type ScrubFrameProviderRequest = {
 	cacheByteBudget?: number;
 	displayHeight?: number;
 	displayWidth?: number;
+	maxOutputDimensionPx?: number;
 	onFrame: (frame: ScrubFrame) => void;
 	onUnavailable?: (reason: string) => void;
 	source: Blob;
@@ -55,16 +62,16 @@ export type ScrubFrameProviderRequest = {
 
 type PendingScrubFrameRequest = {
 	id: number;
-	phase: "cached" | "exact";
 	requestedAtMs: number;
 	timestampSeconds: number;
 	timestampUs: MediaTimeUs;
 };
 
 export function createMediabunnyScrubFrameCore({
-	cacheByteBudget = 64 * 1024 * 1024,
+	cacheByteBudget = DEFAULT_CACHE_BYTE_BUDGET,
 	displayHeight,
 	displayWidth,
+	maxOutputDimensionPx = DEFAULT_MAX_OUTPUT_DIMENSION_PX,
 	onFrame,
 	onUnavailable,
 	source,
@@ -74,9 +81,10 @@ export function createMediabunnyScrubFrameCore({
 	const decodedFrames = createScrubFrameCache({
 		byteBudget: cacheByteBudget,
 	});
-	const dimensions = resolveScrubFrameDimensions({
+	let dimensions = resolveScrubFrameDimensions({
 		displayHeight,
 		displayWidth,
+		maxOutputDimensionPx,
 	});
 	// One forward sample iterator is the scrub session decoder: requests within
 	// the same GOP keep pulling from it, and a GOP jump or reversal reseeds it.
@@ -89,7 +97,6 @@ export function createMediabunnyScrubFrameCore({
 	let running: Promise<void> | null = null;
 	let sampleIterator: AsyncGenerator<VideoSample, void, unknown> | null = null;
 	let sampleSink: VideoSampleSink | null = null;
-	let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function reportUnavailable(error: unknown) {
 		if (!disposed) {
@@ -112,33 +119,51 @@ export function createMediabunnyScrubFrameCore({
 					// The sample carries the track's rotation and flip metadata.
 					sample.drawWithFit(context, { fit: "fill" });
 				},
+				normalizeDurationUs(sample.microsecondDuration),
 			);
 		} finally {
 			sample.close();
 		}
 	}
 
-	function emitDecodedFrame(
+	function emitCachedMatch(
 		request: PendingScrubFrameRequest,
-		actualTimestampUs: MediaTimeUs,
+		match: CachedScrubFrameMatch,
+		fallbackDurationUs?: MediaTimeUs,
 	) {
 		if (request.id !== latestRequestId || disposed) {
 			return false;
 		}
-
-		const canvas = decodedFrames.get(actualTimestampUs);
-		if (!canvas) {
-			return false;
-		}
-
+		const durationUs =
+			match.durationUs > 0
+				? match.durationUs
+				: normalizeDurationUs(fallbackDurationUs);
 		onFrame({
-			actualTimestampUs,
-			canvas,
+			...(durationUs > 0 ? { actualDurationUs: durationUs } : {}),
+			actualTimestampUs: match.actualTimestampUs,
+			canvas: match.image,
 			requestId: request.id,
 			requestedAtMs: request.requestedAtMs,
 			timestampUs: request.timestampUs,
 		});
 		return true;
+	}
+
+	function emitDecodedFrame(
+		request: PendingScrubFrameRequest,
+		actualTimestampUs: MediaTimeUs,
+		fallbackDurationUs?: MediaTimeUs,
+	) {
+		if (request.id !== latestRequestId || disposed) {
+			return false;
+		}
+
+		const match = decodedFrames.getEntry(actualTimestampUs);
+		if (!match) {
+			return false;
+		}
+
+		return emitCachedMatch(request, match, fallbackDurationUs);
 	}
 
 	async function resolveKeyPacket(timestampSeconds: number) {
@@ -162,22 +187,15 @@ export function createMediabunnyScrubFrameCore({
 		activeKeySequenceNumber = keyPacket.sequenceNumber;
 	}
 
-	async function showCachedExact(request: PendingScrubFrameRequest) {
-		if (!packetSink || request.id !== latestRequestId || disposed) {
-			return false;
-		}
-		const targetPacket = await packetSink.getPacket(request.timestampSeconds, {
-			metadataOnly: true,
-		});
-		return targetPacket
-			? emitDecodedFrame(request, targetPacket.microsecondTimestamp)
-			: false;
-	}
-
 	async function showExact(request: PendingScrubFrameRequest) {
 		if (!packetSink || request.id !== latestRequestId || disposed) {
 			return;
 		}
+		const cachedContaining = decodedFrames.getContaining(request.timestampUs);
+		if (cachedContaining && emitCachedMatch(request, cachedContaining)) {
+			return;
+		}
+
 		const targetPacket = await packetSink.getPacket(request.timestampSeconds, {
 			metadataOnly: true,
 		});
@@ -186,7 +204,10 @@ export function createMediabunnyScrubFrameCore({
 		}
 
 		const actualTimestampUs = targetPacket.microsecondTimestamp;
-		if (emitDecodedFrame(request, actualTimestampUs)) {
+		const targetDurationUs = normalizeDurationUs(
+			targetPacket.microsecondDuration,
+		);
+		if (emitDecodedFrame(request, actualTimestampUs, targetDurationUs)) {
 			return;
 		}
 
@@ -203,8 +224,18 @@ export function createMediabunnyScrubFrameCore({
 			await seedAtKeyPacket(keyPacket);
 		}
 
-		const cacheWindowStartUs =
-			actualTimestampUs - EXACT_PRE_TARGET_CACHE_WINDOW_US;
+		const frameByteSize = Math.max(1, dimensions.width * dimensions.height * 4);
+		const maxCacheableFrames = Math.floor(cacheByteBudget / frameByteSize);
+		const maxPreTargetFrames = Math.max(
+			4,
+			Math.min(
+				MAX_PRE_TARGET_CACHED_FRAMES,
+				maxCacheableFrames - EXACT_PREFETCH_SAMPLE_COUNT - 2,
+			),
+		);
+		const keyTimestampUs = keyPacket.microsecondTimestamp;
+		let inferredFrameDurationUs = targetDurationUs;
+		let previousSampleTimestampUs: MediaTimeUs | null = lastDecodedTimestampUs;
 		let emitted = false;
 		let samplesAfterTarget = 0;
 		while (
@@ -219,14 +250,42 @@ export function createMediabunnyScrubFrameCore({
 				break;
 			}
 			const timestampUs = next.value.microsecondTimestamp;
+			const sampleDurationUs = normalizeDurationUs(
+				next.value.microsecondDuration,
+			);
+			if (sampleDurationUs > 0) {
+				inferredFrameDurationUs = sampleDurationUs;
+			} else if (
+				inferredFrameDurationUs === 0 &&
+				previousSampleTimestampUs !== null &&
+				timestampUs > previousSampleTimestampUs
+			) {
+				inferredFrameDurationUs = timestampUs - previousSampleTimestampUs;
+			}
+			previousSampleTimestampUs = timestampUs;
+
+			const preTargetWindowUs =
+				inferredFrameDurationUs > 0
+					? Math.min(
+							EXACT_PRE_TARGET_CACHE_WINDOW_US,
+							inferredFrameDurationUs * maxPreTargetFrames,
+						)
+					: EXACT_PRE_TARGET_CACHE_WINDOW_US;
+			const cacheWindowStartUs = actualTimestampUs - preTargetWindowUs;
 			const shouldCache =
-				timestampUs >= cacheWindowStartUs || timestampUs === actualTimestampUs;
+				timestampUs >= cacheWindowStartUs ||
+				timestampUs === actualTimestampUs ||
+				timestampUs === keyTimestampUs;
 			cacheDecodedSample(next.value, shouldCache);
 			if (timestampUs >= actualTimestampUs) {
 				samplesAfterTarget += 1;
 			}
 			if (!emitted && timestampUs === actualTimestampUs) {
-				emitted = emitDecodedFrame(request, actualTimestampUs);
+				emitted = emitDecodedFrame(
+					request,
+					actualTimestampUs,
+					targetDurationUs || inferredFrameDurationUs,
+				);
 			}
 		}
 	}
@@ -264,13 +323,7 @@ export function createMediabunnyScrubFrameCore({
 				if (!request) {
 					break;
 				}
-				if (request.phase === "cached") {
-					// Retain the displayed image on a miss; decoding keyframes is
-					// preparation for the exact target, never a presentation fallback.
-					await showCachedExact(request);
-				} else {
-					await showExact(request);
-				}
+				await showExact(request);
 			}
 		} finally {
 			await closeSampleIterator();
@@ -287,20 +340,12 @@ export function createMediabunnyScrubFrameCore({
 		}
 	}
 
-	function clearSettleTimer() {
-		if (settleTimer !== null) {
-			clearTimeout(settleTimer);
-			settleTimer = null;
-		}
-	}
-
 	return {
 		dispose() {
 			if (disposed) {
 				return;
 			}
 			disposed = true;
-			clearSettleTimer();
 			requestSource.close();
 			decodedFrames.clear();
 			input?.dispose();
@@ -314,26 +359,33 @@ export function createMediabunnyScrubFrameCore({
 				options?.requestId !== undefined
 					? Math.max(latestRequestId + 1, options.requestId)
 					: latestRequestId + 1;
-			clearSettleTimer();
-			const priority = options?.priority ?? "final";
 			const request: PendingScrubFrameRequest = {
 				id: latestRequestId,
-				phase: priority === "interactive" ? "cached" : "exact",
 				requestedAtMs: options?.requestedAtMs ?? browserNowMs(),
 				timestampSeconds: Math.max(0, timestampUs / 1_000_000),
 				timestampUs,
 			};
 			requestSource.request(request);
-			if (priority === "interactive") {
-				settleTimer = setTimeout(() => {
-					settleTimer = null;
-					if (request.id === latestRequestId && !disposed) {
-						requestSource.request({ ...request, phase: "exact" });
-					}
-				}, EXACT_SETTLE_DELAY_MS);
-			}
 			warm();
 			return latestRequestId;
+		},
+		setMaxOutputDimensionPx(nextMaxOutputDimensionPx) {
+			if (disposed) {
+				return;
+			}
+			const nextDimensions = resolveScrubFrameDimensions({
+				displayHeight,
+				displayWidth,
+				maxOutputDimensionPx: nextMaxOutputDimensionPx,
+			});
+			if (
+				nextDimensions.width === dimensions.width &&
+				nextDimensions.height === dimensions.height
+			) {
+				return;
+			}
+			dimensions = nextDimensions;
+			decodedFrames.clear();
 		},
 		warm,
 	};
@@ -399,4 +451,10 @@ function usableDimension(value: number | undefined) {
 	return typeof value === "number" && Number.isFinite(value) && value > 0
 		? value
 		: undefined;
+}
+
+function normalizeDurationUs(value: number | undefined): MediaTimeUs {
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? Math.round(value)
+		: 0;
 }

@@ -7,7 +7,8 @@ const mediabunnyMock = vi.hoisted(() => ({
 	canDecode: true,
 	backgroundKeyReads: 0,
 	decodedTimestampsUs: [] as number[],
-	drawnSamples: [] as Array<{ fit: string }>,
+	drawnSamples: [] as Array<{ fit: string; height: number; width: number }>,
+	getPacketCalls: 0,
 	inputDisposals: [] as Array<ReturnType<typeof vi.fn>>,
 	keyPacketInterval: 10,
 	primaryVideoTrack: {} as object | null,
@@ -69,20 +70,25 @@ vi.mock("../scrub/mediabunny-scrub-frame-provider.worker?worker", () => {
 
 vi.mock("mediabunny", () => {
 	class MockPacket {
+		microsecondDuration: number;
 		microsecondTimestamp: number;
 
 		constructor(
 			public timestamp: number,
 			public sequenceNumber: number,
+			durationUs = mediabunnyMock.sampleStepUs,
 		) {
+			this.microsecondDuration = durationUs;
 			this.microsecondTimestamp = Math.round(timestamp * 1_000_000);
 		}
 	}
 
 	class MockSample {
+		readonly microsecondDuration: number;
 		readonly microsecondTimestamp: number;
 
-		constructor(timestamp: number) {
+		constructor(timestamp: number, durationUs = mediabunnyMock.sampleStepUs) {
+			this.microsecondDuration = durationUs;
 			this.microsecondTimestamp = Math.round(timestamp * 1_000_000);
 		}
 
@@ -95,7 +101,11 @@ vi.mock("mediabunny", () => {
 			options: { fit: string },
 		) {
 			context.canvas.sampleTimestampUs = this.microsecondTimestamp;
-			mediabunnyMock.drawnSamples.push(options);
+			mediabunnyMock.drawnSamples.push({
+				...options,
+				height: context.canvas.height,
+				width: context.canvas.width,
+			});
 		}
 	}
 
@@ -125,6 +135,7 @@ vi.mock("mediabunny", () => {
 			}
 
 			async getPacket(timestamp: number) {
+				mediabunnyMock.getPacketCalls += 1;
 				await mediabunnyMock.beforePacket?.(timestamp);
 				const step = mediabunnyMock.sampleStepUs;
 				const sequenceNumber = Math.floor(
@@ -216,6 +227,7 @@ beforeEach(() => {
 	mediabunnyMock.backgroundKeyReads = 0;
 	mediabunnyMock.decodedTimestampsUs = [];
 	mediabunnyMock.drawnSamples = [];
+	mediabunnyMock.getPacketCalls = 0;
 	mediabunnyMock.inputDisposals = [];
 	mediabunnyMock.keyPacketInterval = 10;
 	mediabunnyMock.primaryVideoTrack = {};
@@ -234,28 +246,21 @@ afterEach(() => {
 });
 
 describe("Mediabunny scrub frame provider", () => {
-	it("resets the settling delay and presents only the latest interactive target", async () => {
+	it("decodes interactive requests immediately without a settle delay and coalesces superseded targets", async () => {
 		const onFrame = vi.fn();
 		const provider = createProvider(onFrame);
 		provider.warm();
 		await waitForCondition(() => mediabunnyMock.sampleSinkOptions.length === 1);
-		vi.useFakeTimers();
 
 		provider.requestFrame(8_000_000, { priority: "interactive" });
-		await flushMicrotasks();
-		vi.advanceTimersByTime(100);
 		provider.requestFrame(9_000_000, { priority: "interactive" });
-		await flushMicrotasks();
-		vi.advanceTimersByTime(119);
-		await flushMicrotasks();
-		expect(onFrame).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
-		await flushMicrotasksUntil(() => onFrame.mock.calls.length === 1);
+		await waitForCondition(() => onFrame.mock.calls.length === 1);
 
 		expect(
 			mediabunnyMock.decodedTimestampsUs.filter((value) => value === 0),
 		).toHaveLength(1);
 		expect(onFrame.mock.calls[0]?.[0]).toMatchObject({
+			actualDurationUs: 1_000_000,
 			actualTimestampUs: 9_000_000,
 			requestId: 2,
 			timestampUs: 9_000_000,
@@ -394,12 +399,78 @@ describe("Mediabunny scrub frame provider", () => {
 			expect(onFrame.mock.calls[0]?.[0]).toMatchObject({
 				actualTimestampUs: 1_500_000,
 			});
-			// 151 pre-target frames decoded from keyframe 0, but only the bounded window around 1.5s is drawn/cached.
+			// 151 pre-target frames decoded from keyframe 0, but only the keyframe and bounded window around 1.5s are drawn/cached.
 			expect(mediabunnyMock.decodedTimestampsUs.length).toBeGreaterThan(150);
-			expect(mediabunnyMock.drawnSamples.length).toBeLessThan(25);
+			expect(mediabunnyMock.drawnSamples.length).toBeLessThan(35);
 			expect(mediabunnyMock.sampleCloses).toBe(
 				mediabunnyMock.decodedTimestampsUs.length,
 			);
+		} finally {
+			provider.dispose();
+		}
+	});
+
+	it("serves intra-frame interval hits from worker cache without calling getPacket or reseeding", async () => {
+		mediabunnyMock.sampleStepUs = 33_333;
+		const onFrame = vi.fn();
+		const provider = createMediabunnyScrubFrameProvider({
+			displayHeight: 1080,
+			displayWidth: 1920,
+			maxOutputDimensionPx: 640,
+			onFrame,
+			source: new Blob(["video"]),
+		});
+
+		try {
+			provider.requestFrame(1_999_980, { priority: "interactive" });
+			await waitForCondition(() => onFrame.mock.calls.length === 1);
+			await flushMicrotasks();
+			const packetsAfterInitialSeek = mediabunnyMock.getPacketCalls;
+
+			// Scrub backwards ~1 second (30 frames) inside the retained pre-target GOP window,
+			// landing mid-way through a cached frame interval.
+			provider.requestFrame(1_015_000, { priority: "interactive" });
+			await waitForCondition(() => onFrame.mock.calls.length === 2);
+
+			expect(mediabunnyMock.getPacketCalls).toBe(packetsAfterInitialSeek);
+			expect(mediabunnyMock.sampleIteratorStarts).toEqual([0]);
+			expect(onFrame.mock.calls[1]?.[0]).toMatchObject({
+				actualDurationUs: 33_333,
+				actualTimestampUs: 999_990,
+				timestampUs: 1_015_000,
+			});
+		} finally {
+			provider.dispose();
+		}
+	});
+
+	it("updates output dimensions via setMaxOutputDimensionPx without disposing Input", async () => {
+		const onFrame = vi.fn();
+		const provider = createMediabunnyScrubFrameProvider({
+			displayHeight: 1080,
+			displayWidth: 1920,
+			maxOutputDimensionPx: 640,
+			onFrame,
+			source: new Blob(["video"]),
+		});
+
+		try {
+			provider.requestFrame(1_000_000);
+			await waitForCondition(() => onFrame.mock.calls.length === 1);
+			expect(mediabunnyMock.drawnSamples.at(-1)).toMatchObject({
+				height: 360,
+				width: 640,
+			});
+
+			provider.setMaxOutputDimensionPx?.(960);
+			provider.requestFrame(1_000_000);
+			await waitForCondition(() => onFrame.mock.calls.length === 2);
+			expect(mediabunnyMock.drawnSamples.at(-1)).toMatchObject({
+				height: 540,
+				width: 960,
+			});
+			expect(mediabunnyMock.inputDisposals).toHaveLength(1);
+			expect(mediabunnyMock.inputDisposals[0]).not.toHaveBeenCalled();
 		} finally {
 			provider.dispose();
 		}
@@ -639,14 +710,4 @@ async function flushMicrotasks() {
 	for (let attempt = 0; attempt < 50; attempt += 1) {
 		await Promise.resolve();
 	}
-}
-
-async function flushMicrotasksUntil(condition: () => boolean) {
-	for (let attempt = 0; attempt < 500; attempt += 1) {
-		if (condition()) {
-			return;
-		}
-		await Promise.resolve();
-	}
-	throw new Error("Timed out waiting for scrub provider state.");
 }

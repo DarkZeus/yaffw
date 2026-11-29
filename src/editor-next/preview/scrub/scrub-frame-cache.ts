@@ -5,10 +5,17 @@ import {
 	createScrubCanvas,
 } from "./scrub-canvas";
 
-const DEFAULT_CACHE_BUDGET_BYTES = 48 * 1024 * 1024;
+const DEFAULT_CACHE_BUDGET_BYTES = 96 * 1024 * 1024;
 
 type CachedScrubFrame = {
 	byteSize: number;
+	durationUs: MediaTimeUs;
+	image: ScrubFrameImage;
+};
+
+export type CachedScrubFrameMatch = {
+	actualTimestampUs: MediaTimeUs;
+	durationUs: MediaTimeUs;
 	image: ScrubFrameImage;
 };
 
@@ -19,11 +26,14 @@ export type ScrubFrameCanvasContext =
 export type ScrubFrameCache = {
 	clear: () => void;
 	get: (timestampUs: MediaTimeUs) => ScrubFrameImage | null;
+	getContaining: (timestampUs: MediaTimeUs) => CachedScrubFrameMatch | null;
+	getEntry: (timestampUs: MediaTimeUs) => CachedScrubFrameMatch | null;
 	setDrawn: (
 		timestampUs: MediaTimeUs,
 		width: number,
 		height: number,
 		draw: (context: ScrubFrameCanvasContext) => void,
+		durationUs?: MediaTimeUs,
 	) => boolean;
 };
 
@@ -76,6 +86,19 @@ export function createScrubFrameCache({
 		}
 	}
 
+	function touchEntry(
+		timestampUs: MediaTimeUs,
+		entry: CachedScrubFrame,
+	): CachedScrubFrameMatch {
+		entries.delete(timestampUs);
+		entries.set(timestampUs, entry);
+		return {
+			actualTimestampUs: timestampUs,
+			durationUs: entry.durationUs,
+			image: entry.image,
+		};
+	}
+
 	return {
 		clear,
 		get(timestampUs) {
@@ -83,12 +106,39 @@ export function createScrubFrameCache({
 			if (!entry) {
 				return null;
 			}
-
-			entries.delete(timestampUs);
-			entries.set(timestampUs, entry);
-			return entry.image;
+			return touchEntry(timestampUs, entry).image;
 		},
-		setDrawn(timestampUs, width, height, draw) {
+		getContaining(timestampUs) {
+			const exact = entries.get(timestampUs);
+			if (exact) {
+				return touchEntry(timestampUs, exact);
+			}
+			let matchedTimestampUs: MediaTimeUs | null = null;
+			let matchedEntry: CachedScrubFrame | null = null;
+			for (const [entryTimestampUs, entry] of entries) {
+				if (
+					entry.durationUs > 0 &&
+					entryTimestampUs <= timestampUs &&
+					timestampUs < entryTimestampUs + entry.durationUs &&
+					(matchedTimestampUs === null || entryTimestampUs > matchedTimestampUs)
+				) {
+					matchedTimestampUs = entryTimestampUs;
+					matchedEntry = entry;
+				}
+			}
+			if (matchedTimestampUs === null || !matchedEntry) {
+				return null;
+			}
+			return touchEntry(matchedTimestampUs, matchedEntry);
+		},
+		getEntry(timestampUs) {
+			const entry = entries.get(timestampUs);
+			if (!entry) {
+				return null;
+			}
+			return touchEntry(timestampUs, entry);
+		},
+		setDrawn(timestampUs, width, height, draw, durationUs = 0) {
 			if (maximumBytes === 0) {
 				return false;
 			}
@@ -125,7 +175,13 @@ export function createScrubFrameCache({
 				closeScrubFrameImage(previous.image);
 			}
 
-			entries.set(timestampUs, { byteSize, image });
+			const safeDurationUs =
+				typeof durationUs === "number" &&
+				Number.isFinite(durationUs) &&
+				durationUs > 0
+					? Math.round(durationUs)
+					: 0;
+			entries.set(timestampUs, { byteSize, durationUs: safeDurationUs, image });
 			retainedBytes += byteSize;
 
 			while (retainedBytes > maximumBytes) {

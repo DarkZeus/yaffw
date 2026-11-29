@@ -9,6 +9,7 @@ export type ScrubWorkerInboundMessage =
 	| {
 			displayHeight?: number;
 			displayWidth?: number;
+			maxOutputDimensionPx?: number;
 			sessionId: number;
 			source: Blob;
 			type: "init";
@@ -26,12 +27,18 @@ export type ScrubWorkerInboundMessage =
 			type: "request";
 	  }
 	| {
+			maxOutputDimensionPx: number;
+			sessionId: number;
+			type: "resize";
+	  }
+	| {
 			sessionId: number;
 			type: "dispose";
 	  };
 
 export type ScrubWorkerOutboundMessage =
 	| {
+			actualDurationUs?: MediaTimeUs;
 			actualTimestampUs: MediaTimeUs;
 			bitmap: ImageBitmap;
 			requestId: number;
@@ -95,6 +102,9 @@ async function emitTransferredFrame(session: ActiveSession, frame: ScrubFrame) {
 	}
 	workerScope.postMessage(
 		{
+			...(frame.actualDurationUs !== undefined
+				? { actualDurationUs: frame.actualDurationUs }
+				: {}),
 			actualTimestampUs: frame.actualTimestampUs,
 			bitmap,
 			requestId: frame.requestId,
@@ -121,6 +131,7 @@ workerScope.addEventListener("message", (event) => {
 		session.provider = createMediabunnyScrubFrameCore({
 			displayHeight: message.displayHeight,
 			displayWidth: message.displayWidth,
+			maxOutputDimensionPx: message.maxOutputDimensionPx,
 			onFrame: (frame) => {
 				void emitTransferredFrame(session, frame);
 			},
@@ -155,6 +166,13 @@ workerScope.addEventListener("message", (event) => {
 			requestId: message.requestId,
 			requestedAtMs: message.requestedAtMs,
 		});
+		return;
+	}
+
+	if (message.type === "resize") {
+		sessions
+			.get(message.sessionId)
+			?.provider.setMaxOutputDimensionPx?.(message.maxOutputDimensionPx);
 		return;
 	}
 
