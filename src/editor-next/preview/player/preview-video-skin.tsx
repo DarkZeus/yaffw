@@ -19,8 +19,13 @@ import {
 	PictureInPicture2,
 } from "lucide-react";
 import { type ReactNode, type RefObject, useSyncExternalStore } from "react";
+import { InlineEditableValue } from "@/components/ui/inline-editable-value";
 import type { MediaTimeUs, Selection } from "@/editor-core/model";
-import { formatMediaTime } from "../../media-time/format/media-time-presentation";
+import { clamp } from "@/lib/clamp";
+import {
+	formatMediaTime,
+	parseMediaTimeInput,
+} from "../../media-time/format/media-time-presentation";
 import "./preview-video-skin.css";
 
 const noopSubscribe = () => () => {};
@@ -33,8 +38,10 @@ const zeroSnapshot = () => 0;
 export function PreviewVideoSkin({
 	children,
 	durationUs,
+	frameDurationUs,
 	fullscreenRef,
 	onChapterSelected,
+	onPreviewSeek,
 	onSeek,
 	playheadUs,
 	getPlayheadUs,
@@ -42,8 +49,10 @@ export function PreviewVideoSkin({
 }: {
 	children: ReactNode;
 	durationUs: MediaTimeUs;
+	frameDurationUs?: MediaTimeUs;
 	fullscreenRef: RefObject<HTMLDivElement | null>;
 	onChapterSelected?: (selection: Selection) => void;
+	onPreviewSeek?: (timeUs: MediaTimeUs) => void;
 	onSeek: (timeUs: MediaTimeUs) => void;
 	playheadUs?: MediaTimeUs;
 	getPlayheadUs?: () => MediaTimeUs;
@@ -66,7 +75,9 @@ export function PreviewVideoSkin({
 					>
 						<PreviewVideoTimeline
 							durationUs={durationUs}
+							frameDurationUs={frameDurationUs}
 							getPlayheadUs={getPlayheadUs}
+							onPreviewSeek={onPreviewSeek}
 							onSeek={onSeek}
 							playheadUs={playheadUs}
 							subscribePlayheadUs={subscribePlayheadUs}
@@ -105,12 +116,16 @@ export function PreviewVideoSkin({
 
 function PreviewVideoTimeline({
 	durationUs,
+	frameDurationUs,
+	onPreviewSeek,
 	onSeek,
 	playheadUs,
 	getPlayheadUs,
 	subscribePlayheadUs,
 }: {
 	durationUs: MediaTimeUs;
+	frameDurationUs?: MediaTimeUs;
+	onPreviewSeek?: (timeUs: MediaTimeUs) => void;
 	onSeek: (timeUs: MediaTimeUs) => void;
 	playheadUs?: MediaTimeUs;
 	getPlayheadUs?: () => MediaTimeUs;
@@ -125,12 +140,38 @@ function PreviewVideoTimeline({
 		subscribePlayheadUs && getPlayheadUs
 			? subscribedPlayheadUs
 			: (playheadUs ?? 0);
+	const fineStepUs = Math.max(1_000, Math.round(frameDurationUs ?? 33_333));
 
 	return (
 		<>
-			<span className="preview-video-time">
-				{formatMediaTime(currentPlayheadUs)}
-			</span>
+			<InlineEditableValue
+				ariaLabel="Seek preview time"
+				buttonClassName="preview-video-time preview-video-time-button"
+				disabled={durationUs <= 0}
+				displayValue={formatMediaTime(currentPlayheadUs)}
+				inputClassName="preview-video-time preview-video-time-input"
+				onCommit={(rawValue) => {
+					const parsed = parseMediaTimeInput(rawValue);
+					if (parsed === null) return;
+					onSeek(clamp(parsed, 0, durationUs));
+				}}
+				scrub={{
+					coarseStep: 1_000_000,
+					defaultValue: 0,
+					finePixelsPerStep: 8,
+					fineStep: fineStepUs,
+					formatValue: formatMediaTime,
+					max: durationUs,
+					min: 0,
+					onScrubCancel: onSeek,
+					onScrubChange: onPreviewSeek ?? onSeek,
+					onScrubCommit: onSeek,
+					parseValue: parseMediaTimeInput,
+					pixelsPerStep: 4,
+					step: 100_000,
+					value: currentPlayheadUs,
+				}}
+			/>
 			<Slider.Root
 				className="preview-video-slider"
 				label="Seek preview"

@@ -18,6 +18,7 @@ import {
 	useState,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { InlineEditableValue } from "@/components/ui/inline-editable-value";
 import { createDefaultAudioMix } from "@/editor-core/audio-mix";
 import type {
 	AudioMix,
@@ -26,11 +27,18 @@ import type {
 	Selection,
 } from "@/editor-core/model";
 import {
+	minimumSelectionDurationUs,
+	selectionRangeForDuration,
+} from "@/editor-core/selection";
+import {
 	cancelBrowserFrame,
 	requestBrowserFrame,
 } from "@/lib/browser-animation-frame";
 import { clamp } from "@/lib/clamp";
-import { formatMediaTime } from "../../media-time/format/media-time-presentation";
+import {
+	formatMediaTime,
+	parseMediaTimeInput,
+} from "../../media-time/format/media-time-presentation";
 import type { ActiveMediaAssetCleanupScope } from "../../media-work/scopes/active-media-asset-cleanup-scope";
 import type {
 	VideoStripThumbnailLoader,
@@ -85,6 +93,7 @@ export type SelectionTimelineProps = {
 	onPlayheadSeekRequested: (playheadUs: MediaTimeUs) => void;
 	onSelectionEndCommitRequested: (playheadUs: MediaTimeUs) => void;
 	onSelectionRangeMoveRequested: (deltaUs: MediaTimeUs) => void;
+	onSelectionReplaceRequested?: (selection: Selection) => void;
 	onSelectionResetRequested: () => void;
 	onSelectionStartCommitRequested: (playheadUs: MediaTimeUs) => void;
 	playheadUs?: MediaTimeUs;
@@ -108,6 +117,7 @@ export function SelectionTimeline({
 	onPlayheadSeekRequested,
 	onSelectionEndCommitRequested,
 	onSelectionRangeMoveRequested,
+	onSelectionReplaceRequested,
 	onSelectionResetRequested,
 	onSelectionStartCommitRequested,
 	playheadUs = 0,
@@ -412,6 +422,31 @@ export function SelectionTimeline({
 		subscribePlayheadUs,
 	]);
 
+	const durationScrubAnchorRef = useRef<Selection | null>(null);
+	const minimumDurationUs = minimumSelectionDurationUs({
+		durationUs: asset.durationUs,
+		frameTiming: asset.frameTiming,
+	});
+	const fineDurationStepUs = Math.max(
+		1_000,
+		Math.round(asset.frameTiming.frameDurationUs),
+	);
+	const applySelectionDuration = (
+		targetDurationUs: MediaTimeUs,
+		base: Selection,
+	) => {
+		const nextSelection = selectionRangeForDuration(
+			base,
+			targetDurationUs,
+			asset.durationUs,
+		);
+		if (onSelectionReplaceRequested) {
+			onSelectionReplaceRequested(nextSelection);
+		} else {
+			onSelectionEndCommitRequested(nextSelection.endUs);
+		}
+	};
+
 	return (
 		<section
 			aria-label="Selection timeline"
@@ -424,9 +459,59 @@ export function SelectionTimeline({
 						className="size-4 text-workbench-progress"
 					/>
 					<span className="truncate">Selection</span>
-					<span className="hidden text-[11px] font-normal text-muted-foreground tabular-nums sm:inline">
-						{formatMediaTime(visibleSelection.endUs - visibleSelection.startUs)}
-					</span>
+					<InlineEditableValue
+						ariaLabel="Selection duration"
+						buttonClassName="hidden text-[11px] font-normal sm:inline"
+						disabled={selectionEditingDisabled}
+						displayValue={formatMediaTime(
+							visibleSelection.endUs - visibleSelection.startUs,
+						)}
+						inputClassName="w-[88px] text-[11px] font-normal text-foreground"
+						onCommit={(rawValue) => {
+							const parsed = parseMediaTimeInput(rawValue);
+							if (parsed === null) return;
+							applySelectionDuration(parsed, visibleSelection);
+						}}
+						scrub={{
+							coarseStep: 1_000_000,
+							defaultValue: asset.durationUs,
+							finePixelsPerStep: 8,
+							fineStep: fineDurationStepUs,
+							formatValue: formatMediaTime,
+							max: asset.durationUs,
+							min: minimumDurationUs,
+							onScrubCancel: (originalDurationUs) => {
+								const anchor = durationScrubAnchorRef.current;
+								durationScrubAnchorRef.current = null;
+								if (anchor && onSelectionReplaceRequested) {
+									onSelectionReplaceRequested(anchor);
+								} else {
+									applySelectionDuration(originalDurationUs, visibleSelection);
+								}
+							},
+							onScrubChange: (nextDurationUs) => {
+								applySelectionDuration(
+									nextDurationUs,
+									durationScrubAnchorRef.current ?? visibleSelection,
+								);
+							},
+							onScrubCommit: (nextDurationUs) => {
+								const base = durationScrubAnchorRef.current ?? visibleSelection;
+								durationScrubAnchorRef.current = null;
+								applySelectionDuration(nextDurationUs, base);
+							},
+							onScrubStart: () => {
+								durationScrubAnchorRef.current = visibleSelection;
+							},
+							parseValue: parseMediaTimeInput,
+							pixelsPerStep: 4,
+							step: 100_000,
+							value: Math.max(
+								0,
+								visibleSelection.endUs - visibleSelection.startUs,
+							),
+						}}
+					/>
 				</div>
 
 				<SelectionTimelineToolbar

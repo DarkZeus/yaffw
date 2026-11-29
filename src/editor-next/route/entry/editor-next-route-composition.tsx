@@ -66,9 +66,18 @@ export function EditorNextRouteComposition({
 	const readyMediaAssetContext = useMemo(
 		() =>
 			readyAsset && readySelection ? (
-				<MediaAssetContextPanel asset={readyAsset} selection={readySelection} />
+				<MediaAssetContextPanel
+					asset={readyAsset}
+					onSelectionEndCommitRequested={commands.setSelectionEndFromPlayhead}
+					onSelectionReplaceRequested={commands.setSelectionRange}
+					onSelectionStartCommitRequested={
+						commands.setSelectionStartFromPlayhead
+					}
+					selection={readySelection}
+					selectionEditingDisabled={selectionEditingDisabled}
+				/>
 			) : null,
-		[readyAsset, readySelection],
+		[readyAsset, readySelection, selectionEditingDisabled, commands],
 	);
 	const readyAudioPanel = useMemo(
 		() =>

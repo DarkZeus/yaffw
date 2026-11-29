@@ -4,17 +4,30 @@ import {
 	type ReactNode,
 	cloneElement,
 	memo,
+	useRef,
 	useState,
 } from "react";
+import {
+	InlineEditableValue,
+	type InlineScrubConfig,
+} from "@/components/ui/inline-editable-value";
 import type {
 	AudioMediaTrack,
 	FrameTiming,
+	MediaTimeUs,
 	MediaTrackBitrate,
 	ReadyMediaAsset,
 	Selection,
 	VideoMediaTrack,
 } from "@/editor-core/model";
-import { formatMediaTime } from "../../media-time/format/media-time-presentation";
+import {
+	minimumSelectionDurationUs,
+	selectionRangeForDuration,
+} from "@/editor-core/selection";
+import {
+	formatMediaTime,
+	parseMediaTimeInput,
+} from "../../media-time/format/media-time-presentation";
 
 type PanelIconElement = ReactElement<{
 	"aria-hidden"?: boolean;
@@ -33,12 +46,20 @@ type AnalysisFactGroup = {
 
 export type MediaAssetContextPanelProps = {
 	asset: ReadyMediaAsset;
+	onSelectionEndCommitRequested?: (endUs: MediaTimeUs) => void;
+	onSelectionReplaceRequested?: (selection: Selection) => void;
+	onSelectionStartCommitRequested?: (startUs: MediaTimeUs) => void;
 	selection: Selection;
+	selectionEditingDisabled?: boolean;
 };
 
 export const MediaAssetContextPanel = memo(function MediaAssetContextPanel({
 	asset,
+	onSelectionEndCommitRequested,
+	onSelectionReplaceRequested,
+	onSelectionStartCommitRequested,
 	selection,
+	selectionEditingDisabled = false,
 }: MediaAssetContextPanelProps) {
 	const primaryVideoTrack = asset.tracks.video[0];
 	const primaryAudioTrack = asset.tracks.audio[0];
@@ -49,6 +70,28 @@ export const MediaAssetContextPanel = memo(function MediaAssetContextPanel({
 		selectionDurationUs,
 		asset.durationUs,
 	);
+	const minimumDurationUs = minimumSelectionDurationUs({
+		durationUs: asset.durationUs,
+		frameTiming: asset.frameTiming,
+	});
+	const fineStepUs = Math.max(
+		1_000,
+		Math.round(asset.frameTiming.frameDurationUs),
+	);
+	const scrubAnchorSelectionRef = useRef<Selection | null>(null);
+
+	const applyDuration = (targetDurationUs: MediaTimeUs, base: Selection) => {
+		const nextSelection = selectionRangeForDuration(
+			base,
+			targetDurationUs,
+			asset.durationUs,
+		);
+		if (onSelectionReplaceRequested) {
+			onSelectionReplaceRequested(nextSelection);
+		} else {
+			onSelectionEndCommitRequested?.(nextSelection.endUs);
+		}
+	};
 
 	return (
 		<section aria-label="Media asset context" className="min-w-0">
@@ -102,15 +145,162 @@ export const MediaAssetContextPanel = memo(function MediaAssetContextPanel({
 				<SectionLabel>Selection</SectionLabel>
 				<div className="grid grid-cols-2 gap-2 text-xs">
 					<CompactTimeBox
+						ariaLabel="Selection start time"
+						disabled={selectionEditingDisabled}
 						label="Start"
+						onCommit={
+							onSelectionStartCommitRequested
+								? (rawValue) => {
+										const parsed = parseMediaTimeInput(rawValue);
+										if (parsed !== null) {
+											onSelectionStartCommitRequested(parsed);
+										}
+									}
+								: undefined
+						}
+						scrub={
+							onSelectionStartCommitRequested
+								? {
+										coarseStep: 1_000_000,
+										defaultValue: 0,
+										finePixelsPerStep: 8,
+										fineStep: fineStepUs,
+										formatValue: formatMediaTime,
+										max: Math.max(0, asset.durationUs - minimumDurationUs),
+										min: 0,
+										onScrubCancel: (originalStartUs) => {
+											const anchor = scrubAnchorSelectionRef.current;
+											scrubAnchorSelectionRef.current = null;
+											if (anchor && onSelectionReplaceRequested) {
+												onSelectionReplaceRequested(anchor);
+											} else {
+												onSelectionStartCommitRequested(originalStartUs);
+											}
+										},
+										onScrubChange: (nextStartUs) => {
+											onSelectionStartCommitRequested(nextStartUs);
+										},
+										onScrubCommit: (nextStartUs) => {
+											scrubAnchorSelectionRef.current = null;
+											onSelectionStartCommitRequested(nextStartUs);
+										},
+										onScrubStart: () => {
+											scrubAnchorSelectionRef.current = selection;
+										},
+										parseValue: parseMediaTimeInput,
+										pixelsPerStep: 4,
+										step: 100_000,
+										value: selection.startUs,
+									}
+								: undefined
+						}
 						value={formatMediaTime(selection.startUs)}
 					/>
 					<CompactTimeBox
+						ariaLabel="Selection end time"
+						disabled={selectionEditingDisabled}
 						label="End"
+						onCommit={
+							onSelectionEndCommitRequested
+								? (rawValue) => {
+										const parsed = parseMediaTimeInput(rawValue);
+										if (parsed !== null) {
+											onSelectionEndCommitRequested(parsed);
+										}
+									}
+								: undefined
+						}
+						scrub={
+							onSelectionEndCommitRequested
+								? {
+										coarseStep: 1_000_000,
+										defaultValue: asset.durationUs,
+										finePixelsPerStep: 8,
+										fineStep: fineStepUs,
+										formatValue: formatMediaTime,
+										max: asset.durationUs,
+										min: minimumDurationUs,
+										onScrubCancel: (originalEndUs) => {
+											const anchor = scrubAnchorSelectionRef.current;
+											scrubAnchorSelectionRef.current = null;
+											if (anchor && onSelectionReplaceRequested) {
+												onSelectionReplaceRequested(anchor);
+											} else {
+												onSelectionEndCommitRequested(originalEndUs);
+											}
+										},
+										onScrubChange: (nextEndUs) => {
+											onSelectionEndCommitRequested(nextEndUs);
+										},
+										onScrubCommit: (nextEndUs) => {
+											scrubAnchorSelectionRef.current = null;
+											onSelectionEndCommitRequested(nextEndUs);
+										},
+										onScrubStart: () => {
+											scrubAnchorSelectionRef.current = selection;
+										},
+										parseValue: parseMediaTimeInput,
+										pixelsPerStep: 4,
+										step: 100_000,
+										value: selection.endUs,
+									}
+								: undefined
+						}
 						value={formatMediaTime(selection.endUs)}
 					/>
 					<CompactTimeBox
+						ariaLabel="Selection duration time"
+						disabled={selectionEditingDisabled}
 						label="Duration"
+						onCommit={
+							onSelectionReplaceRequested || onSelectionEndCommitRequested
+								? (rawValue) => {
+										const parsed = parseMediaTimeInput(rawValue);
+										if (parsed === null) return;
+										applyDuration(parsed, selection);
+									}
+								: undefined
+						}
+						scrub={
+							onSelectionReplaceRequested || onSelectionEndCommitRequested
+								? {
+										coarseStep: 1_000_000,
+										defaultValue: asset.durationUs,
+										finePixelsPerStep: 8,
+										fineStep: fineStepUs,
+										formatValue: formatMediaTime,
+										max: asset.durationUs,
+										min: minimumDurationUs,
+										onScrubCancel: (originalDurationUs) => {
+											const anchor = scrubAnchorSelectionRef.current;
+											scrubAnchorSelectionRef.current = null;
+											if (anchor && onSelectionReplaceRequested) {
+												onSelectionReplaceRequested(anchor);
+											} else {
+												applyDuration(originalDurationUs, selection);
+											}
+										},
+										onScrubChange: (nextDurationUs) => {
+											applyDuration(
+												nextDurationUs,
+												scrubAnchorSelectionRef.current ?? selection,
+											);
+										},
+										onScrubCommit: (nextDurationUs) => {
+											const base = scrubAnchorSelectionRef.current ?? selection;
+											scrubAnchorSelectionRef.current = null;
+											applyDuration(nextDurationUs, base);
+										},
+										onScrubStart: () => {
+											scrubAnchorSelectionRef.current = selection;
+										},
+										parseValue: parseMediaTimeInput,
+										pixelsPerStep: 4,
+										step: 100_000,
+										value: selectionDurationUs,
+									}
+								: undefined
+						}
 						value={formatMediaTime(selectionDurationUs)}
 					/>
 					<CompactTimeBox label="Coverage" value={selectionCoverage} />
@@ -265,13 +455,39 @@ function CompactTrackRow({
 	);
 }
 
-function CompactTimeBox({ label, value }: { label: string; value: string }) {
+function CompactTimeBox({
+	ariaLabel,
+	disabled = false,
+	label,
+	onCommit,
+	scrub,
+	value,
+}: {
+	ariaLabel?: string;
+	disabled?: boolean;
+	label: string;
+	onCommit?: (rawValue: string) => void;
+	scrub?: InlineScrubConfig;
+	value: string;
+}) {
 	return (
 		<div className="p-1.5">
 			<div className="text-xs text-muted-foreground">{label}</div>
-			<div className="truncate text-xs text-foreground tabular-nums">
-				{value}
-			</div>
+			{onCommit ? (
+				<InlineEditableValue
+					ariaLabel={ariaLabel ?? label}
+					buttonClassName="-mx-1 max-w-full truncate text-xs"
+					disabled={disabled}
+					displayValue={value}
+					inputClassName="-mx-1 w-full text-xs text-foreground"
+					onCommit={onCommit}
+					scrub={scrub}
+				/>
+			) : (
+				<div className="truncate text-xs text-foreground tabular-nums">
+					{value}
+				</div>
+			)}
 		</div>
 	);
 }

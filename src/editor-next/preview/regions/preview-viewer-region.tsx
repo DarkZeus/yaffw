@@ -8,12 +8,17 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { InlineEditableValue } from "@/components/ui/inline-editable-value";
 import type {
 	MediaTimeUs,
 	ReadyMediaAsset,
 	Selection,
 } from "@/editor-core/model";
-import { formatMediaTime } from "../../media-time/format/media-time-presentation";
+import { clamp } from "@/lib/clamp";
+import {
+	formatMediaTime,
+	parseMediaTimeInput,
+} from "../../media-time/format/media-time-presentation";
 import { WorkbenchAppearance } from "../../workbench/frame/workbench-appearance";
 import { usePreviewApertureLayout } from "../layout/preview-aperture-layout";
 import { PreviewVideoSkin } from "../player/preview-video-skin";
@@ -42,6 +47,7 @@ export type PreviewViewerRegionProps = {
 	scrubFrameVisible: boolean;
 	videoRef: Ref<HTMLVideoElement>;
 	fullscreenRef: RefObject<HTMLDivElement | null>;
+	onPlayheadPreviewRequested?: (timeUs: MediaTimeUs) => void;
 	onPlayheadSeekRequested: (timeUs: MediaTimeUs) => void;
 };
 
@@ -61,6 +67,7 @@ export function PreviewViewerRegion({
 	onNativeWaiting,
 	onNativeSeeked,
 	onRequestFullscreen,
+	onPlayheadPreviewRequested,
 	onPlayheadSeekRequested,
 	onSyncPlayhead,
 	playbackRate,
@@ -100,7 +107,11 @@ export function PreviewViewerRegion({
 					</div>
 					<div className="flex shrink-0 items-center gap-2">
 						<PreviewPlayheadTime
+							durationUs={asset.durationUs}
+							frameDurationUs={asset.frameTiming.frameDurationUs}
 							getPlayheadUs={getPlayheadUs}
+							onPreviewSeek={onPlayheadPreviewRequested}
+							onSeek={onPlayheadSeekRequested}
 							subscribePlayheadUs={subscribePlayheadUs}
 						/>
 						<WorkbenchAppearance />
@@ -146,6 +157,7 @@ export function PreviewViewerRegion({
 					fullscreenRef={fullscreenRef}
 					getPlayheadUs={getPlayheadUs}
 					subscribePlayheadUs={subscribePlayheadUs}
+					onPlayheadPreviewRequested={onPlayheadPreviewRequested}
 					onPlayheadSeekRequested={onPlayheadSeekRequested}
 					scrubCanvasRef={scrubCanvasRef}
 					scrubFrameVisible={scrubFrameVisible}
@@ -157,10 +169,18 @@ export function PreviewViewerRegion({
 }
 
 function PreviewPlayheadTime({
+	durationUs,
+	frameDurationUs,
 	getPlayheadUs,
+	onPreviewSeek,
+	onSeek,
 	subscribePlayheadUs,
 }: {
+	durationUs: MediaTimeUs;
+	frameDurationUs: MediaTimeUs;
 	getPlayheadUs: () => MediaTimeUs;
+	onPreviewSeek?: (timeUs: MediaTimeUs) => void;
+	onSeek: (timeUs: MediaTimeUs) => void;
 	subscribePlayheadUs: (listener: () => void) => () => void;
 }) {
 	const currentPlayheadUs = useSyncExternalStore(
@@ -168,14 +188,37 @@ function PreviewPlayheadTime({
 		getPlayheadUs,
 		getPlayheadUs,
 	);
+	const fineStepUs = Math.max(1_000, Math.round(frameDurationUs));
 
 	return (
-		<span
-			aria-label="Preview playhead time"
-			className="text-[11px] leading-none tabular-nums"
-		>
-			{formatMediaTime(currentPlayheadUs)}
-		</span>
+		<InlineEditableValue
+			ariaLabel="Preview playhead time"
+			buttonClassName="text-[11px] leading-none"
+			disabled={durationUs <= 0}
+			displayValue={formatMediaTime(currentPlayheadUs)}
+			inputClassName="w-[88px] text-right text-[11px] leading-none text-foreground"
+			onCommit={(rawValue) => {
+				const parsed = parseMediaTimeInput(rawValue);
+				if (parsed === null) return;
+				onSeek(clamp(parsed, 0, durationUs));
+			}}
+			scrub={{
+				coarseStep: 1_000_000,
+				defaultValue: 0,
+				finePixelsPerStep: 8,
+				fineStep: fineStepUs,
+				formatValue: formatMediaTime,
+				max: durationUs,
+				min: 0,
+				onScrubCancel: onSeek,
+				onScrubChange: onPreviewSeek ?? onSeek,
+				onScrubCommit: onSeek,
+				parseValue: parseMediaTimeInput,
+				pixelsPerStep: 4,
+				step: 100_000,
+				value: currentPlayheadUs,
+			}}
+		/>
 	);
 }
 
@@ -194,6 +237,7 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 	fullscreenRef,
 	getPlayheadUs,
 	subscribePlayheadUs,
+	onPlayheadPreviewRequested,
 	onPlayheadSeekRequested,
 	scrubCanvasRef,
 	scrubFrameVisible,
@@ -213,6 +257,7 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 	fullscreenRef: PreviewViewerRegionProps["fullscreenRef"];
 	getPlayheadUs: () => MediaTimeUs;
 	subscribePlayheadUs: (listener: () => void) => () => void;
+	onPlayheadPreviewRequested?: (timeUs: MediaTimeUs) => void;
 	onPlayheadSeekRequested: (timeUs: MediaTimeUs) => void;
 	scrubCanvasRef: PreviewViewerRegionProps["scrubCanvasRef"];
 	scrubFrameVisible: boolean;
@@ -234,8 +279,10 @@ const PreviewMediaSurface = memo(function PreviewMediaSurface({
 				<VideoPlayer title={asset.label}>
 					<PreviewVideoSkin
 						durationUs={asset.durationUs}
+						frameDurationUs={asset.frameTiming.frameDurationUs}
 						fullscreenRef={fullscreenRef}
 						onChapterSelected={onChapterSelectionRequested}
+						onPreviewSeek={onPlayheadPreviewRequested}
 						onSeek={onPlayheadSeekRequested}
 						getPlayheadUs={getPlayheadUs}
 						subscribePlayheadUs={subscribePlayheadUs}

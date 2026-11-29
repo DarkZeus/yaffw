@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { memo, useMemo } from "react";
 import { Button } from "@/components/ui/button";
+import { InlineEditableValue } from "@/components/ui/inline-editable-value";
 import {
 	createDefaultAudioMix,
 	createDefaultAudioMixTrackDecision,
@@ -195,11 +196,54 @@ function AudioTrackStrip({
 				</div>
 			</div>
 			<div className="grid min-h-0 min-w-0 grid-cols-[2.25rem_4.25rem] justify-center gap-2">
-				<label className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] justify-items-center gap-1 rounded-sm border border-workbench-border bg-workbench-viewer px-1 py-2">
-					<span className="text-[10px] text-workbench-progress tabular-nums">
-						{volumePercent}%
-					</span>
-					<span className="sr-only">{label} track volume</span>
+				<div className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] justify-items-center gap-1 rounded-sm border border-workbench-border bg-workbench-viewer px-1 py-2">
+					<InlineEditableValue
+						ariaLabel={`${label} track volume value`}
+						buttonClassName="px-0.5 text-center text-[10px]"
+						disabled={audioEditingDisabled || !onAudioTrackVolumePercentChange}
+						displayValue={`${volumePercent}%`}
+						editValue={String(volumePercent)}
+						inputClassName="w-8 px-0.5 text-center text-[10px] text-foreground"
+						inputMode="numeric"
+						onCommit={(rawValue) => {
+							const trimmed = rawValue.trim().replace(/%$/, "").trim();
+							if (!trimmed) return;
+							const parsed = Number.parseFloat(trimmed);
+							if (!Number.isFinite(parsed)) return;
+							onAudioTrackVolumePercentChange?.(
+								track.id,
+								normalizeAudioTrackVolumePercent(parsed),
+							);
+						}}
+						scrub={
+							onAudioTrackVolumePercentChange
+								? {
+										coarseStep: 5,
+										defaultValue: 100,
+										finePixelsPerStep: 10,
+										fineStep: 1,
+										formatValue: (value) => String(Math.round(value)),
+										max: 100,
+										min: 0,
+										onScrubChange: (nextVolume) => {
+											onAudioTrackVolumePercentChange(
+												track.id,
+												normalizeAudioTrackVolumePercent(nextVolume),
+											);
+										},
+										parseValue: (rawValue) => {
+											const trimmed = rawValue.trim().replace(/%$/, "").trim();
+											if (!trimmed) return null;
+											const parsed = Number.parseFloat(trimmed);
+											return Number.isFinite(parsed) ? parsed : null;
+										},
+										pixelsPerStep: 3,
+										step: 1,
+										value: volumePercent,
+									}
+								: undefined
+						}
+					/>
 					<input
 						aria-label={`${label} track volume`}
 						aria-valuetext={`${volumePercent}%`}
@@ -217,7 +261,7 @@ function AudioTrackStrip({
 						type="range"
 						value={volumePercent}
 					/>
-				</label>
+				</div>
 				<div className="min-h-0 min-w-0">
 					<PreviewLevelMeter
 						channelWidthRem={0.7}

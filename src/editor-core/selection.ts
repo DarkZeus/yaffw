@@ -104,6 +104,29 @@ export function resetSelection(context: SelectionCommandContext): Selection {
 	};
 }
 
+export function selectionRangeForDuration(
+	selection: Selection,
+	targetDurationUs: MediaTimeUs,
+	assetDurationUs: MediaTimeUs,
+): Selection {
+	const clampedDurationUs = clamp(
+		Math.round(targetDurationUs),
+		0,
+		assetDurationUs,
+	);
+	if (selection.startUs + clampedDurationUs <= assetDurationUs) {
+		return {
+			startUs: selection.startUs,
+			endUs: selection.startUs + clampedDurationUs,
+		};
+	}
+
+	return {
+		startUs: Math.max(0, assetDurationUs - clampedDurationUs),
+		endUs: assetDurationUs,
+	};
+}
+
 export function minimumSelectionDurationUs({
 	durationUs,
 	frameTiming,
