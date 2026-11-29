@@ -74,31 +74,23 @@ const mountTimeline = (root, { onChange, onActive } = {}) => {
 // The optional reference illustrates range controls without depicting another editor.
 mountTimeline($("[data-demo]"));
 
-// Shortcut playground: the pressed shortcut's row lights up.
-const playground = $("[data-try]");
-if (playground) {
-	const rows = $$("#shortcuts [data-row]");
-	const hint = $("[data-hint]", playground);
-	mountTimeline(playground, {
-		onActive: (on) =>
-			(hint.textContent = on
-				? "Shortcuts are live"
-				: "Scroll here, then try the keys"),
-	});
-	const rowFor = (ev) => {
-		if (ev.key === " " || /^k$/i.test(ev.key)) return 0;
-		if (ev.key.startsWith("Arrow")) return ev.shiftKey ? 3 : 1;
-		if (/^[jl]$/i.test(ev.key)) return 2;
-		return 4;
-	};
-	playground.addEventListener("tl-key", ({ detail: ev }) => {
-		const row = rows[rowFor(ev)];
-		rows.forEach((r) => r.classList.toggle("is-hit", r === row));
-		$$(".cap", row).forEach((c) => {
-			c.classList.add("is-pressed");
-			setTimeout(() => c.classList.remove("is-pressed"), 160);
+// Hero workbench Dark / Light preview toggle (progressively enhanced).
+const heroAppearance = $("[data-hero-appearance]");
+if (heroAppearance) {
+	const themeButtons = $$("[data-hero-theme]", heroAppearance);
+	const themeShots = $$("[data-hero-shot]");
+	const setHeroTheme = (theme) => {
+		themeButtons.forEach((btn) =>
+			btn.setAttribute("aria-pressed", String(btn.dataset.heroTheme === theme)),
+		);
+		themeShots.forEach((shot) => {
+			shot.hidden = shot.dataset.heroShot !== theme;
 		});
+	};
+	themeButtons.forEach((btn) => {
+		btn.addEventListener("click", () => setHeroTheme(btn.dataset.heroTheme));
 	});
+	heroAppearance.hidden = false;
 }
 
 /* ───────── Repo card: command tabs + copy ───────── */

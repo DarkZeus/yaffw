@@ -14,66 +14,377 @@
 			}
 			body {
 				display: flex;
-				flex-direction: column;
-				padding: 64px 76px 52px;
+				flex-direction: row;
 				background: var(--background);
 				color: var(--foreground);
 				font-family: Inter;
 			}
-			header,
-			footer {
+			.copy {
+				width: 590px;
+				height: 630px;
+				padding: 60px 24px 52px 72px;
 				display: flex;
-				align-items: center;
+				flex-direction: column;
 				justify-content: space-between;
 			}
 			.brand {
 				display: flex;
 				align-items: center;
 				gap: 14px;
-				font-size: 28px;
+				font-size: 26px;
 				font-weight: 500;
-				letter-spacing: -1px;
+				letter-spacing: -0.8px;
 			}
 			.brand img {
-				width: 44px;
-				height: 44px;
-			}
-			footer {
-				font-size: 20px;
-				font-weight: 400;
-				color: var(--muted-foreground);
+				width: 40px;
+				height: 40px;
 			}
 			main {
 				display: flex;
 				flex-direction: column;
-				margin-top: 76px;
 			}
 			h1 {
 				margin: 0;
-				font-size: 100px;
+				font-size: 76px;
 				line-height: 1.03;
 				font-weight: 500;
-				letter-spacing: -5px;
+				letter-spacing: -3.5px;
 			}
-			p {
-				margin: 26px 0 0;
-				font-size: 28px;
-				line-height: 1.3;
+			.sub {
+				margin: 22px 0 0;
+				font-size: 24px;
+				line-height: 1.35;
 				color: var(--muted-foreground);
 			}
 			footer {
-				margin-top: auto;
+				display: flex;
+				align-items: center;
+				gap: 12px;
+				font-size: 18px;
+				font-weight: 400;
+				color: var(--muted-foreground);
+			}
+			.art {
+				flex: 1;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				padding: 52px 56px 52px 24px;
+			}
+			.cinema {
+				width: 530px;
+				height: 526px;
+				border-radius: 14px;
+				background: oklch(0.145 0 none);
+				border: 1px solid oklch(0 0 none / 0.16);
+				padding: 18px;
+				display: flex;
+				flex-direction: column;
+				gap: 14px;
+				color: oklch(0.95 0 none);
+			}
+			.cinema__bar {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				font-size: 13px;
+				color: oklch(0.72 0 none);
+			}
+			.cinema__pill {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+			}
+			.cinema__dot {
+				width: 8px;
+				height: 8px;
+				border-radius: 99px;
+				background: oklch(0.75 0.14 79.83447);
+			}
+			.cinema__tc {
+				color: oklch(0.78 0.14 79.83447);
+				font-size: 13px;
+				font-weight: 500;
+				padding-bottom: 2px;
+				border-bottom: 1.5px solid oklch(0.78 0.14 79.83447 / 0.6);
+			}
+			.viewer {
+				flex: 1;
+				border-radius: 10px;
+				background: linear-gradient(
+					155deg,
+					oklch(0.28 0.03 240) 0%,
+					oklch(0.22 0.035 80) 52%,
+					oklch(0.14 0.02 48) 100%
+				);
+				border: 1px solid oklch(1 0 none / 0.08);
+				padding: 14px;
+				display: flex;
+				flex-direction: column;
+				justify-content: flex-end;
+			}
+			.scrubber {
+				display: flex;
+				align-items: center;
+				gap: 12px;
+				padding: 10px 14px;
+				border-radius: 99px;
+				background: oklch(0.11 0 none / 0.78);
+				border: 1px solid oklch(1 0 none / 0.09);
+				font-size: 12px;
+				color: oklch(0.86 0 none);
+			}
+			.scrubber__track {
+				flex: 1;
+				height: 4px;
+				border-radius: 99px;
+				background: oklch(1 0 none / 0.18);
+				display: flex;
+				align-items: center;
+				position: relative;
+			}
+			.scrubber__fill {
+				width: 38%;
+				height: 4px;
+				border-radius: 99px;
+				background: oklch(0.76 0.14 79.83447);
+			}
+			.scrubber__thumb {
+				width: 10px;
+				height: 10px;
+				border-radius: 99px;
+				background: oklch(0.98 0 none);
+				margin-left: -5px;
+			}
+			.transport {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				padding: 8px 10px;
+				border-radius: 8px;
+				background: oklch(0.18 0 none);
+				border: 1px solid oklch(1 0 none / 0.07);
+			}
+			.transport__left {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+			}
+			.play-btn {
+				width: 30px;
+				height: 24px;
+				border-radius: 6px;
+				background: oklch(0.96 0 none);
+				display: flex;
+				align-items: center;
+				justify-content: center;
+			}
+			.play-tri {
+				width: 0;
+				height: 0;
+				border-top: 5px solid transparent;
+				border-bottom: 5px solid transparent;
+				border-left: 8px solid oklch(0.15 0 none);
+				margin-left: 2px;
+			}
+			.ctrl-dash {
+				width: 18px;
+				height: 6px;
+				border-radius: 3px;
+				background: oklch(1 0 none / 0.16);
+			}
+			.export-chip {
+				font-size: 12px;
+				font-weight: 500;
+				padding: 4px 10px;
+				border-radius: 6px;
+				background: oklch(0.96 0 none);
+				color: oklch(0.15 0 none);
+			}
+			.timeline {
+				border-radius: 10px;
+				background: oklch(0.115 0 none);
+				border: 1px solid oklch(1 0 none / 0.08);
+				padding: 12px;
+				display: flex;
+				flex-direction: column;
+				gap: 10px;
+			}
+			.timeline__head {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				font-size: 12px;
+				color: oklch(0.75 0 none);
+			}
+			.timeline__lanes {
+				position: relative;
+				display: flex;
+				flex-direction: column;
+				gap: 8px;
+				padding: 4px 0;
+			}
+			.filmstrip {
+				display: flex;
+				gap: 4px;
+				height: 44px;
+			}
+			.tile {
+				flex: 1;
+				border-radius: 4px;
+				background: oklch(0.24 0.025 75);
+				border: 1px solid oklch(1 0 none / 0.06);
+			}
+			.tile--a {
+				background: oklch(0.26 0.03 235);
+			}
+			.tile--b {
+				background: oklch(0.27 0.04 82);
+			}
+			.tile--c {
+				background: oklch(0.23 0.035 55);
+			}
+			.wave {
+				display: flex;
+				align-items: center;
+				gap: 5px;
+				height: 44px;
+				padding: 0 2px;
+			}
+			.bar {
+				flex: 1;
+				border-radius: 2px;
+				background: oklch(0.66 0 none);
+			}
+			.sel-box {
+				position: absolute;
+				top: 0;
+				bottom: 0;
+				left: 20%;
+				width: 56%;
+				border: 2px solid oklch(0.76 0.14 79.83447);
+				background: oklch(0.76 0.14 79.83447 / 0.12);
+				border-radius: 5px;
+			}
+			.handle {
+				position: absolute;
+				top: 50%;
+				width: 8px;
+				height: 26px;
+				margin-top: -13px;
+				border-radius: 4px;
+				background: oklch(0.76 0.14 79.83447);
+			}
+			.handle--l {
+				left: -5px;
+			}
+			.handle--r {
+				right: -5px;
+			}
+			.playhead {
+				position: absolute;
+				top: -4px;
+				bottom: -4px;
+				left: 44%;
+				width: 2px;
+				background: oklch(0.64 0.21 25);
 			}
 		</style>
 	</head>
 	<body>
-		<header>
-			<div class="brand"><img src="brand" alt="" /><span>YAFFW</span></div>
-		</header>
-		<main>
-			<h1>Edit video in<br />your browser.</h1>
-			<p>No uploads. No account.</p>
-		</main>
-		<footer><span>Select. Mix. Export.</span></footer>
+		<div class="copy">
+			<header>
+				<div class="brand"><img src="brand" alt="" /><span>YAFFW</span></div>
+			</header>
+			<main>
+				<h1>Edit video in<br />your browser.</h1>
+				<p class="sub">No uploads. No account.</p>
+			</main>
+			<footer><span>Select. Mix. Export.</span></footer>
+		</div>
+		<div class="art">
+			<div class="cinema">
+				<div class="cinema__bar">
+					<div class="cinema__pill">
+						<span class="cinema__dot"></span>
+						<span>Preview · 4K</span>
+					</div>
+					<span class="cinema__tc">00:00:05.000</span>
+				</div>
+				<div class="viewer">
+					<div class="scrubber">
+						<span class="cinema__tc">00:00:05.000</span>
+						<div class="scrubber__track">
+							<div class="scrubber__fill"></div>
+							<div class="scrubber__thumb"></div>
+						</div>
+						<span>00:00:13.504</span>
+					</div>
+				</div>
+				<div class="transport">
+					<div class="transport__left">
+						<div class="play-btn"><div class="play-tri"></div></div>
+						<div class="ctrl-dash"></div>
+						<div class="ctrl-dash"></div>
+						<div class="ctrl-dash"></div>
+					</div>
+					<div class="export-chip">Start export</div>
+				</div>
+				<div class="timeline">
+					<div class="timeline__head">
+						<span>Selection</span>
+						<span class="cinema__tc">00:00:08.000</span>
+					</div>
+					<div class="timeline__lanes">
+						<div class="filmstrip">
+							<div class="tile tile--a"></div>
+							<div class="tile tile--a"></div>
+							<div class="tile tile--b"></div>
+							<div class="tile tile--b"></div>
+							<div class="tile tile--c"></div>
+							<div class="tile tile--b"></div>
+							<div class="tile tile--c"></div>
+						</div>
+						<div class="wave">
+							<div class="bar" style="height: 22%"></div>
+							<div class="bar" style="height: 36%"></div>
+							<div class="bar" style="height: 82%"></div>
+							<div class="bar" style="height: 64%"></div>
+							<div class="bar" style="height: 44%"></div>
+							<div class="bar" style="height: 76%"></div>
+							<div class="bar" style="height: 92%"></div>
+							<div class="bar" style="height: 58%"></div>
+							<div class="bar" style="height: 32%"></div>
+							<div class="bar" style="height: 48%"></div>
+							<div class="bar" style="height: 62%"></div>
+							<div class="bar" style="height: 38%"></div>
+							<div class="bar" style="height: 24%"></div>
+							<div class="bar" style="height: 52%"></div>
+							<div class="bar" style="height: 70%"></div>
+							<div class="bar" style="height: 42%"></div>
+							<div class="bar" style="height: 28%"></div>
+							<div class="bar" style="height: 60%"></div>
+							<div class="bar" style="height: 86%"></div>
+							<div class="bar" style="height: 54%"></div>
+							<div class="bar" style="height: 30%"></div>
+							<div class="bar" style="height: 46%"></div>
+							<div class="bar" style="height: 68%"></div>
+							<div class="bar" style="height: 36%"></div>
+							<div class="bar" style="height: 20%"></div>
+							<div class="bar" style="height: 56%"></div>
+							<div class="bar" style="height: 74%"></div>
+							<div class="bar" style="height: 44%"></div>
+							<div class="bar" style="height: 26%"></div>
+							<div class="bar" style="height: 34%"></div>
+						</div>
+						<div class="sel-box">
+							<div class="handle handle--l"></div>
+							<div class="handle handle--r"></div>
+						</div>
+						<div class="playhead"></div>
+					</div>
+				</div>
+			</div>
+		</div>
 	</body>
 </html>

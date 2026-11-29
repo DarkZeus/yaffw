@@ -15,16 +15,14 @@ const seconds = (text) =>
 		.reduce((sum, part) => sum * 60 + Number(part), 0);
 
 async function expanded(page, expected) {
-	const disclosure = page.locator("[data-keyboard-disclosure]");
+	const disclosure = page.locator("[data-selection-example]");
 	assert.equal(await disclosure.evaluate((element) => element.open), expected);
-	// Playwright's inferred role tree omits a native summary containing a heading.
-	// Inspect Chromium's actual accessibility tree instead of adding synthetic ARIA.
 	const accessibility = await page.context().newCDPSession(page);
 	try {
 		const { nodes } = await accessibility.send("Accessibility.getFullAXTree");
 		const control = nodes.find(
 			(node) =>
-				node.name?.value === "Try keyboard controls" &&
+				node.name?.value === "Explore Selection controls" &&
 				node.properties?.some((property) => property.name === "expanded"),
 		);
 		assert.ok(
@@ -39,7 +37,7 @@ async function expanded(page, expected) {
 	} finally {
 		await accessibility.detach();
 	}
-	assert.equal(await page.locator("[data-try]").isVisible(), expected);
+	assert.equal(await page.locator("[data-demo]").isVisible(), expected);
 }
 
 async function essentialContent(page) {
@@ -78,7 +76,8 @@ async function essentialContent(page) {
 		assert.match(limits, meaning);
 	for (const href of [
 		"https://mediabunny.dev/",
-		"https://wavesurfer.xyz/",
+		"https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API",
+		"https://base-ui.com/",
 		"https://ui.shadcn.com/",
 		"https://tailwindcss.com/",
 	])
@@ -89,20 +88,21 @@ async function essentialContent(page) {
 	);
 	assert.equal(await page.locator(".cta .btn--primary").count(), 1);
 	assert.ok(await page.locator("[data-demo][data-ready]").count());
+	assert.ok(await page.locator("#shortcuts .shortcuts__list").isVisible());
 }
 
 async function collapsedFocus(page) {
-	const summary = page.locator("[data-keyboard-disclosure] > summary");
+	const summary = page.locator("[data-selection-example] > summary");
 	await summary.focus();
 	await page.keyboard.press("Tab");
 	assert.equal(
 		await page.evaluate(
-			() => !!document.activeElement.closest("[data-keyboard-disclosure]"),
+			() => !!document.activeElement.closest("[data-selection-example]"),
 		),
 		false,
 		"Closed disclosure content must not receive Tab focus",
 	);
-	for (const button of await page.locator("[data-try] button").all())
+	for (const button of await page.locator("[data-demo] button").all())
 		assert.equal(await button.isVisible(), false);
 }
 
@@ -119,11 +119,13 @@ try {
 		const page = await context.newPage();
 		await page.clock.install();
 		await page.goto(origin);
-		await page.locator("[data-try][data-ready]").waitFor({ state: "attached" });
+		await page
+			.locator("[data-demo][data-ready]")
+			.waitFor({ state: "attached" });
 		assert.equal(
-			await page.locator("[data-keyboard-disclosure]").count(),
+			await page.locator("[data-selection-example]").count(),
 			1,
-			"Keyboard exploration needs a native optional disclosure",
+			"Interactive Selection sandbox needs a native optional disclosure",
 		);
 		await essentialContent(page);
 		await expanded(page, false);
@@ -139,14 +141,15 @@ try {
 			await page.evaluate(() => document.activeElement.id),
 			"shortcuts",
 		);
+		assert.ok(await page.locator("#shortcuts .shortcuts__list").isVisible());
 		await expanded(page, false);
-		await page.locator("#shortcuts").screenshot({
+		await page.locator("[data-selection-example]").screenshot({
 			path: resolve(output, `${width}-collapsed.png`),
 			animations: "disabled",
 		});
 		await collapsedFocus(page);
-		const summary = page.locator("[data-keyboard-disclosure] > summary");
-		const player = page.locator("[data-try]");
+		const summary = page.locator("[data-selection-example] > summary");
+		const player = page.locator("[data-demo]");
 		await summary.focus();
 		await page.evaluate(() =>
 			document.addEventListener("keydown", (event) => {
@@ -174,10 +177,9 @@ try {
 
 		await page.keyboard.press("Enter");
 		await expanded(page, true);
-		assert.ok(await page.locator(".try__list").isVisible());
 		await player.scrollIntoViewIfNeeded();
 		await page.waitForFunction(
-			() => document.querySelector("[data-try]").dataset.active === "true",
+			() => document.querySelector("[data-demo]").dataset.active === "true",
 		);
 		await page.clock.pauseAt(
 			new Date((await page.evaluate(() => Date.now())) + 1000),
@@ -192,7 +194,7 @@ try {
 		);
 		assert.ok(
 			Math.abs(after - before - 1) < 0.003,
-			"Open keyboard help must drive its demo",
+			"Open demo must respond to keyboard shortcuts",
 		);
 		await page.keyboard.press("k");
 		assert.equal(await player.getAttribute("data-playing"), "true");
@@ -202,7 +204,7 @@ try {
 			.first()
 			.textContent();
 		const prevented = await page.evaluate(() => {
-			document.querySelector("[data-keyboard-disclosure]").open = false;
+			document.querySelector("[data-selection-example]").open = false;
 			const event = new KeyboardEvent("keydown", {
 				key: "k",
 				bubbles: true,
@@ -225,7 +227,7 @@ try {
 		assert.equal(
 			await player.getAttribute("data-playing"),
 			"false",
-			"Closing keyboard exploration stops playback",
+			"Closing Selection sandbox stops playback",
 		);
 		await page.clock.runFor(1000);
 		assert.equal(
@@ -239,7 +241,7 @@ try {
 
 		await summary.click();
 		await expanded(page, true);
-		await page.locator("[data-keyboard-disclosure]").screenshot({
+		await page.locator("[data-selection-example]").screenshot({
 			path: resolve(output, `${width}-expanded.png`),
 			animations: "disabled",
 		});
@@ -278,7 +280,7 @@ try {
 			"The open player must show the unfinished edge draft",
 		);
 		await page
-			.locator("[data-keyboard-disclosure]")
+			.locator("[data-selection-example]")
 			.evaluate((element) => (element.open = false));
 		for (
 			let attempt = 0;
@@ -334,19 +336,21 @@ try {
 		const staticPage = await staticContext.newPage();
 		await staticPage.goto(origin);
 		await expanded(staticPage, false);
-		await staticPage.locator("[data-keyboard-disclosure] > summary").focus();
+		assert.ok(
+			await staticPage.locator("#shortcuts .shortcuts__list").isVisible(),
+		);
+		await staticPage.locator("[data-selection-example] > summary").focus();
 		await staticPage.keyboard.press("Enter");
 		await expanded(staticPage, true);
-		assert.ok(await staticPage.locator(".try__list").isVisible());
-		assert.ok(await staticPage.locator("[data-try] .selection").isVisible());
+		assert.ok(await staticPage.locator("[data-demo] .selection").isVisible());
 		assert.ok(
-			await staticPage.locator("[data-try] .lane--audio svg path").count(),
+			await staticPage.locator("[data-demo] .lane--audio svg path").count(),
 		);
-		for (const button of await staticPage.locator("[data-try] button").all())
+		for (const button of await staticPage.locator("[data-demo] button").all())
 			assert.ok((await button.isDisabled()) || !(await button.isVisible()));
 		await staticContext.close();
 		console.log(
-			`PASS ${width}px no-JavaScript disclosure exposes useful static help`,
+			`PASS ${width}px no-JavaScript disclosure exposes useful static demo`,
 		);
 	}
 	await writeFile(

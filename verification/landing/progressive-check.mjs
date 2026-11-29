@@ -45,20 +45,13 @@ async function staticContent(page) {
 		if (opacity === 1) break;
 		await delay(50);
 	}
-	// Native disclosure keeps the optional help available even without scripts.
-	if (
-		!(await page
-			.locator("[data-keyboard-disclosure]")
-			.evaluate((element) => element.open))
-	)
-		await page.locator("[data-keyboard-disclosure] > summary").click();
 	await readable(page, "h1, h2, h3, [data-reveal]");
 	await readable(page, '[data-pane="0"]');
 	assert.match(
 		await page.locator('[data-pane="0"]').textContent(),
 		/git clone[\s\S]*pnpm install[\s\S]*pnpm dev/,
 	);
-	for (const selector of ["[data-demo]", "[data-try]"]) {
+	for (const selector of ["[data-demo]"]) {
 		assert.ok(
 			(await page.locator(`${selector} .lane--audio svg path`).count()) > 0,
 			`${selector} needs a static waveform`,
@@ -68,6 +61,7 @@ async function staticContent(page) {
 			`${selector} needs a static Selection`,
 		);
 	}
+	assert.ok(await page.locator("#shortcuts .shortcuts__list").isVisible());
 	assert.ok(
 		await page
 			.getByRole("link", { name: "Open the editor", exact: true })
@@ -83,7 +77,7 @@ async function staticContent(page) {
 
 async function controlsUnavailable(page) {
 	const available = await page
-		.locator("[data-demo] button, [data-try] button, [data-tab], [data-copy]")
+		.locator("[data-demo] button, [data-tab], [data-copy], [data-hero-theme]")
 		.evaluateAll((elements) =>
 			elements
 				.filter(
@@ -107,9 +101,6 @@ async function controlsUnavailable(page) {
 async function enhanced(page) {
 	await openSelectionExample(page);
 	await page.locator("[data-demo][data-ready]").waitFor({ timeout: 5000 });
-	await page
-		.locator("[data-try][data-ready]")
-		.waitFor({ state: "attached", timeout: 5000 });
 	assert.ok(await page.locator('[data-tab="1"]').isVisible());
 	assert.ok(await page.locator("[data-copy]").isVisible());
 	const demo = page.locator("[data-demo]");
@@ -218,7 +209,6 @@ try {
 		async (page) => {
 			await page.goto(origin);
 			await enhanced(page);
-			await page.locator("[data-keyboard-disclosure] > summary").click();
 			await readable(page, "h1, h2, h3, [data-reveal]");
 		},
 	);

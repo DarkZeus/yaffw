@@ -5,7 +5,7 @@ import { launchBrowser } from "../browser.cjs";
 
 const origin = process.env.YAFFW_LANDING_ORIGIN || "http://127.0.0.1:4174";
 const output = resolve("tmp/landing-images");
-const originalBytes = (await stat("landing/src/assets/workbench-current.jpg"))
+const originalBytes = (await stat("landing/src/assets/workbench-dark.jpg"))
 	.size;
 const widths = [480, 640, 800, 1200, 1400, 1600];
 const browser = await launchBrowser();
@@ -58,7 +58,7 @@ try {
 					responses.set(response.url(), response);
 			});
 			await page.goto(origin);
-			const hero = page.locator(".hero__shot img");
+			const hero = page.locator('.hero__shot [data-hero-shot="dark"] img');
 			await hero.evaluate((element) => element.decode());
 			const before = await imageInfo(hero);
 			assert.equal(before.loading, "eager");
@@ -149,6 +149,20 @@ try {
 				path: resolve(output, `${width}-${density}x-selection.png`),
 			});
 
+			// Verify progressively enhanced Dark / Light hero appearance toggle.
+			const lightButton = page.locator('[data-hero-theme="light"]');
+			assert.ok(await lightButton.isVisible(), "Light toggle must be visible");
+			await lightButton.click();
+			const lightHero = page.locator(
+				'.hero__shot [data-hero-shot="light"] img',
+			);
+			await lightHero.evaluate((element) => element.decode());
+			assert.equal(await lightButton.getAttribute("aria-pressed"), "true");
+			assert.equal(await hero.isVisible(), false);
+			assert.equal(await lightHero.isVisible(), true);
+			await page.locator('[data-hero-theme="dark"]').click();
+			assert.equal(await hero.isVisible(), true);
+
 			const canonical = page.locator('head link[rel="canonical"]');
 			const metadata = page.locator('meta[property="og:image"]');
 			if (await canonical.count()) {
@@ -195,13 +209,13 @@ try {
 	const gate = Promise.withResolvers();
 	try {
 		await delayed.route("https://fonts.**/*", (route) => route.abort());
-		await delayed.route("**/workbench.*", async (route) => {
+		await delayed.route("**/workbench-dark.*", async (route) => {
 			await gate.promise;
 			await route.continue();
 		});
 		const page = await delayed.newPage();
 		await page.goto(origin, { waitUntil: "domcontentloaded" });
-		const hero = page.locator(".hero__shot img");
+		const hero = page.locator('.hero__shot [data-hero-shot="dark"] img');
 		const reserved = await hero.boundingBox();
 		assert.ok(
 			reserved.height > 150,

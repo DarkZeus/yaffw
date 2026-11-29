@@ -96,7 +96,7 @@ async function seekOutside(page, root, time) {
 
 try {
 	console.log(`Browser ${browser.version()}; built landing ${origin}`);
-	for (const selector of ["[data-demo]", "[data-try]"]) {
+	for (const selector of ["[data-demo]"]) {
 		const context = await browser.newContext({
 			viewport: { width: 1440, height: 1000 },
 			reducedMotion: "reduce",
@@ -107,10 +107,7 @@ try {
 		await page.clock.install({ time: new Date("2026-11-20T12:00:00Z") });
 		await page.goto(origin);
 		const root = page.locator(selector);
-		if (selector === "[data-demo]")
-			await page.locator("[data-selection-example] > summary").click();
-		if (selector === "[data-try]")
-			await page.locator("[data-keyboard-disclosure] > summary").click();
+		await page.locator("[data-selection-example] > summary").click();
 		await page.locator(`${selector}[data-ready]`).waitFor();
 		await root.scrollIntoViewIfNeeded();
 		await page.waitForFunction(
@@ -233,8 +230,28 @@ try {
 			"Setting Selection end preserves Playhead",
 		);
 		valid(endSet);
+		const beforeScrub = (await state(root)).playhead;
+		const timecodeBox = await root
+			.locator("[data-scrub-timecode]")
+			.boundingBox();
+		await page.mouse.move(
+			timecodeBox.x + timecodeBox.width / 2,
+			timecodeBox.y + timecodeBox.height / 2,
+		);
+		await page.mouse.down();
+		await page.mouse.move(
+			timecodeBox.x + timecodeBox.width / 2 + 40,
+			timecodeBox.y + timecodeBox.height / 2,
+			{ steps: 4 },
+		);
+		await page.mouse.up();
+		const afterScrub = (await state(root)).playhead;
+		assert.ok(
+			afterScrub > beforeScrub + 1,
+			"Dragging the timecode scrubs the Playhead forward",
+		);
 		console.log(
-			`PASS ${selector} paused frame stepping and valid Playhead-preserving boundary shortcuts`,
+			`PASS ${selector} paused frame stepping, boundary shortcuts, and scrubbable timecode`,
 		);
 		await context.close();
 	}

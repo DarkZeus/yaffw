@@ -36,6 +36,40 @@
 	font-size: 13px;
 	color: var(--muted-foreground);
 }
+.hero__latest {
+	margin-top: 10px;
+	font-size: 13px;
+}
+.hero__latest a {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 8px;
+	color: var(--muted-foreground);
+	transition: color 150ms var(--ease-out);
+}
+.hero__latest a:hover {
+	color: var(--foreground);
+}
+.hero__latest-label {
+	font-size: 11px;
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	color: var(--foreground);
+	padding: 1px 6px;
+	border-radius: 4px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	flex-shrink: 0;
+}
+.hero__latest-title {
+	text-decoration: underline;
+	text-underline-offset: 4px;
+	text-decoration-color: var(--input);
+	transition: text-decoration-color 150ms var(--ease-out);
+}
+.hero__latest a:hover .hero__latest-title {
+	text-decoration-color: currentColor;
+}
 .hero__figure {
 	margin: 0;
 }
@@ -43,6 +77,10 @@
 	overflow: hidden;
 	border-radius: 8px;
 	background: var(--surface);
+	box-shadow: 0 0 0 1px var(--border);
+}
+.hero__shot-layer {
+	display: block;
 }
 .hero__shot img {
 	width: 100%;
@@ -50,9 +88,46 @@
 }
 .hero__figure figcaption {
 	display: flex;
+	align-items: center;
 	justify-content: space-between;
 	gap: 16px;
-	padding-top: 16px;
+	padding-top: 14px;
 	color: var(--muted-foreground);
 	font-size: 13px;
+}
+.hero__appearance {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 7px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+}
+.hero__appearance-btn {
+	position: relative;
+	padding: 3px 10px;
+	border-radius: 5px;
+	font-size: 12px;
+	font-weight: 500;
+	line-height: 1.4;
+	color: var(--muted-foreground);
+	transition:
+		background-color 150ms var(--ease-out),
+		color 150ms var(--ease-out);
+}
+.hero__appearance-btn:hover {
+	color: var(--foreground);
+}
+.hero__appearance-btn[aria-pressed="true"] {
+	background: var(--background);
+	color: var(--foreground);
+	box-shadow: 0 1px 2px oklch(0 0 none / 0.08);
+}
+@media (pointer: coarse) {
+	.hero__appearance-btn::after {
+		content: "";
+		position: absolute;
+		inset: -10px -4px;
+	}
 }

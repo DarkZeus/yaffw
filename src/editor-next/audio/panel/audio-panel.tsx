@@ -179,7 +179,7 @@ function AudioTrackStrip({
 	return (
 		<section
 			aria-label={`Audio track strip ${label}`}
-			className={`grid min-h-0 w-32 shrink-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-2 border-r border-workbench-border bg-workbench-lane px-2 py-2 ${
+			className={`grid min-h-0 w-36 shrink-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-2 border-r border-workbench-border bg-workbench-lane px-2 py-2 ${
 				meterDisplay.excluded ? "opacity-70" : ""
 			}`}
 			data-preview-meter-excluded={meterDisplay.excluded ? "true" : undefined}
@@ -345,7 +345,7 @@ const AudioTrackControls = memo(function AudioTrackControls({
 				<span className="sr-only">{label} channel handling</span>
 				<select
 					aria-label={`${label} channel handling`}
-					className="h-7 min-w-0 rounded border border-workbench-border bg-workbench-viewer px-1.5 text-[10px] text-workbench-lane-foreground outline-none hover:bg-workbench-hover focus:border-workbench-progress"
+					className="h-7 w-full min-w-0 truncate rounded border border-workbench-border bg-workbench-viewer px-1 text-[10px] text-workbench-lane-foreground outline-none hover:bg-workbench-hover focus:border-workbench-progress"
 					disabled={audioEditingDisabled || !onAudioTrackChannelModeChange}
 					onChange={(event) => {
 						onAudioTrackChannelModeChange?.(

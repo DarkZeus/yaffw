@@ -154,13 +154,11 @@ try {
 					.waitFor({ state: "attached", timeout: 5000 });
 				await page.locator("[data-selection-example] > summary").click();
 				await page.locator("#local").scrollIntoViewIfNeeded();
-
-				await page.locator("[data-keyboard-disclosure] > summary").click();
-				await page.locator("[data-try]").scrollIntoViewIfNeeded();
+				await page.locator("#shortcuts").scrollIntoViewIfNeeded();
 				for (const [name, selector] of [
 					["hero", ".hero"],
 					["local", "#local"],
-					["shortcuts", ".try"],
+					["shortcuts", "#shortcuts"],
 					["workflow", "#demo"],
 					["demo", "[data-demo]"],
 				]) {

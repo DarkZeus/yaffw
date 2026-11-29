@@ -60,9 +60,10 @@
 }
 .selection-detail {
 	overflow: hidden;
-	height: clamp(160px, 22vw, 280px);
+	aspect-ratio: 1600 / 266;
 	border-radius: 8px;
 	background: var(--surface);
+	box-shadow: 0 0 0 1px var(--border);
 	position: relative;
 }
 .selection-detail picture {

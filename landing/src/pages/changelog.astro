@@ -3,7 +3,8 @@ import { getCollection, render } from "astro:content";
 import Base from "../layouts/Base.astro";
 
 const entries = (await getCollection("changelog")).sort(
-	(a, b) => b.data.date.getTime() - a.data.date.getTime(),
+	(a, b) =>
+		b.data.date.getTime() - a.data.date.getTime() || b.id.localeCompare(a.id),
 );
 const date = new Intl.DateTimeFormat("en", {
 	year: "numeric",

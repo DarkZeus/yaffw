@@ -386,6 +386,73 @@ export function createTimeline(root, { onChange, isActive = () => true } = {}) {
 	);
 	$$("[data-reset]").forEach((button) => on(button, "click", api.reset));
 
+	// Scrubbable hot-text timecode: horizontal pointer drag or two-finger trackpad swipe.
+	$$("[data-scrub-timecode]").forEach((el) => {
+		let scrub = null;
+		const rateFor = (event, base) =>
+			event.shiftKey
+				? base * 5
+				: event.metaKey || event.ctrlKey
+					? base * 0.2
+					: base;
+		const endScrub = (commit) => {
+			if (!scrub) return;
+			const { pointerId, initialPh } = scrub;
+			scrub = null;
+			delete el.dataset.scrubbing;
+			if (el.hasPointerCapture?.(pointerId))
+				el.releasePointerCapture(pointerId);
+			if (!commit) api.seek(initialPh);
+		};
+		on(el, "pointerdown", (event) => {
+			if (drag || scrub || event.button !== 0 || event.isPrimary === false)
+				return;
+			setPlaying(false);
+			scrub = {
+				pointerId: event.pointerId,
+				lastX: event.clientX,
+				initialPh: state.ph,
+			};
+			el.dataset.scrubbing = "true";
+			el.setPointerCapture(event.pointerId);
+			event.preventDefault();
+		});
+		on(el, "pointermove", (event) => {
+			if (!scrub || event.pointerId !== scrub.pointerId) return;
+			const dx = event.clientX - scrub.lastX;
+			scrub.lastX = event.clientX;
+			if (dx !== 0) api.seek(state.ph + dx * rateFor(event, 0.05));
+		});
+		on(el, "pointerup", (event) => {
+			if (scrub && event.pointerId === scrub.pointerId) endScrub(true);
+		});
+		on(el, "pointercancel", (event) => {
+			if (scrub && event.pointerId === scrub.pointerId) endScrub(false);
+		});
+		on(el, "lostpointercapture", (event) => {
+			if (scrub && event.pointerId === scrub.pointerId) endScrub(false);
+		});
+		on(document, "keydown", (event) => {
+			if (scrub && event.key === "Escape") {
+				event.preventDefault();
+				endScrub(false);
+			}
+		});
+		on(
+			el,
+			"wheel",
+			(event) => {
+				if (drag || scrub || event.altKey) return;
+				if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+				if (event.deltaX === 0) return;
+				event.preventDefault();
+				setPlaying(false);
+				api.seek(state.ph + event.deltaX * rateFor(event, 0.04));
+			},
+			{ passive: false },
+		);
+	});
+
 	// Shortcuts are live only for the active timeline; typing and native button activation win.
 	on(document, "keydown", (event) => {
 		if (

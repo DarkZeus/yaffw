@@ -1,14 +1,23 @@
 ---
 import { Picture } from "astro:assets";
-import workbench from "../assets/workbench-current.jpg";
+import workbenchDark from "../assets/workbench-dark.jpg";
+import workbenchLight from "../assets/workbench-current.jpg";
+
 interface Props {
 	detail?: boolean;
+	theme?: "dark" | "light";
+	eager?: boolean;
 }
-const { detail = false } = Astro.props;
+const {
+	detail = false,
+	theme = detail ? "light" : "dark",
+	eager = !detail && theme === "dark",
+} = Astro.props;
+const src = theme === "dark" ? workbenchDark : workbenchLight;
 ---
 
 <Picture
-	src={workbench}
+	src={src}
 	widths={[480, 640, 800, 1200, 1400, 1600]}
 	formats={["avif", "webp"]}
 	fallbackFormat="jpg"
@@ -18,11 +27,11 @@ const { detail = false } = Astro.props;
 			? "(max-width: 767px) 780px, (max-width: 1279px) calc(100vw - 80px), 1160px"
 			: "(max-width: 767px) calc(100vw - 48px), (max-width: 1279px) calc(100vw - 80px), 1160px"
 	}
-	priority={!detail}
-	loading={detail ? "lazy" : "eager"}
+	priority={eager}
+	loading={eager ? "eager" : "lazy"}
 	alt={
 		detail
 			? "Selection timeline in the real YAFFW editor, with video thumbnails, an audio waveform, zoom, and a playhead."
-			: "The YAFFW workbench: video preview, output settings with a Start export button, a transport bar, and a selection timeline with thumbnails and a waveform."
+			: `The YAFFW workbench in ${theme === "dark" ? "dark" : "light"} appearance: video preview, output settings with a Start export button, a transport bar, and a selection timeline with thumbnails and a waveform.`
 	}
 />

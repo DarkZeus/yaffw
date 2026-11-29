@@ -7,6 +7,7 @@ const browser = await launchBrowser();
 
 async function section(page, id, { focused = true } = {}) {
 	let result;
+	let previousTop = null;
 	// Host polling also works with page JavaScript disabled and during native scrolling.
 	for (let attempt = 0; attempt < 100; attempt++) {
 		result = await page.evaluate((targetId) => {
@@ -27,9 +28,11 @@ async function section(page, id, { focused = true } = {}) {
 			result.hash === `#${id}` &&
 			(!focused || result.focused) &&
 			result.top >= result.headerBottom - 1 &&
-			Math.abs(result.top - result.offset) <= 1
+			Math.abs(result.top - result.offset) <= 1 &&
+			result.top === previousTop
 		)
 			return;
+		previousTop = result.top;
 		await delay(50);
 	}
 	assert.fail(

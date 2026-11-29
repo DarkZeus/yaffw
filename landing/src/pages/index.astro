@@ -1,13 +1,18 @@
 ---
 import { Image, Picture } from "astro:assets";
+import { getCollection } from "astro:content";
 import brandIcon from "../../public/assets/icon-192.png";
 import audioPanel from "../assets/audio-panel.jpg";
 import exportPanel from "../assets/export-panel.jpg";
 import SelectionExample from "../components/SelectionExample.astro";
-import Base from "../layouts/Base.astro";
 import WorkbenchScreenshot from "../components/WorkbenchScreenshot.astro";
+import Base from "../layouts/Base.astro";
 import { EDITOR_URL, REPO_URL } from "../links.js";
-import { timelineHTML } from "../scripts/timeline.js";
+
+const latestRelease = (await getCollection("changelog")).sort(
+	(a, b) =>
+		b.data.date.getTime() - a.data.date.getTime() || b.id.localeCompare(a.id),
+)[0];
 ---
 
 <Base
@@ -25,8 +30,8 @@ import { timelineHTML } from "../scripts/timeline.js";
 			</h1>
 			<div class="hero__intro">
 				<p class="hero__lead">
-					Open a video, choose what to keep, adjust the audio, and export. Your
-					file stays on your device.
+					Trim clips, mix multi-track audio, and export without uploading your
+					file. Runs entirely in your browser tab.
 				</p>
 				<div class="hero__ctas">
 					<a class="btn btn--primary btn--lg" href={EDITOR_URL}>
@@ -37,15 +42,52 @@ import { timelineHTML } from "../scripts/timeline.js";
 					</a>
 				</div>
 				<p class="hero__meta">Free. No account. Works in Chrome and Edge.</p>
+				{latestRelease && (
+					<p class="hero__latest">
+						<a href={`/changelog/#${latestRelease.id}`}>
+							<span class="hero__latest-label">Latest</span>
+							<span class="hero__latest-title">{latestRelease.data.title}</span>
+							<span aria-hidden="true">→</span>
+						</a>
+					</p>
+				)}
 			</div>
 		</div>
 		<figure class="hero__figure">
 			<div class="hero__shot">
-				<WorkbenchScreenshot />
+				<div class="hero__shot-layer" data-hero-shot="dark">
+					<WorkbenchScreenshot theme="dark" eager />
+				</div>
+				<div class="hero__shot-layer" data-hero-shot="light" hidden>
+					<WorkbenchScreenshot theme="light" eager={false} />
+				</div>
 			</div>
 			<figcaption>
 				<span>YAFFW · Local video editor</span>
-				<span>Preview. Select. Export.</span>
+				<div
+					class="hero__appearance"
+					hidden
+					data-hero-appearance
+					role="group"
+					aria-label="Workbench appearance"
+				>
+					<button
+						class="hero__appearance-btn"
+						type="button"
+						data-hero-theme="dark"
+						aria-pressed="true"
+					>
+						Dark
+					</button>
+					<button
+						class="hero__appearance-btn"
+						type="button"
+						data-hero-theme="light"
+						aria-pressed="false"
+					>
+						Light
+					</button>
+				</div>
 			</figcaption>
 		</figure>
 	</section>
@@ -78,8 +120,8 @@ import { timelineHTML } from "../scripts/timeline.js";
 					</span>
 					<b>Choose what to keep</b>
 					<p>
-						Drag the Selection, zoom into the waveform, or step through the
-						preview one frame at a time.
+						Drag the Selection, zoom into the waveform, scrub or type exact
+						timecodes, or step through the preview one frame at a time.
 					</p>
 				</li>
 				<li>
@@ -180,10 +222,12 @@ import { timelineHTML } from "../scripts/timeline.js";
 							alt="YAFFW’s Audio panel, with track volume, stereo level meters, channel handling, and preview monitoring controls."
 						/>
 					</div>
-					<h3>Adjust audio</h3>
+					<h3>Mix multi-track audio</h3>
 					<p>
-						Include or exclude embedded tracks, set their volume, and fix
-						one-sided stereo recordings. Monitor a track or the combined output.
+						Balance separate mic and desktop tracks from screen or gameplay
+						recordings, include or exclude tracks, drag or type track volume,
+						and fix one-sided stereo microphones. Solo a track or monitor the
+						combined mix live.
 					</p>
 				</article>
 				<article class="feature">
@@ -198,9 +242,10 @@ import { timelineHTML } from "../scripts/timeline.js";
 					</div>
 					<h3>Choose your output</h3>
 					<p>
-						Set format, codecs, resolution, and quality. Apply your settings,
-						then review the output before starting an export. Codec support
-						depends on your browser.
+						Keep source video untouched with fast stream-copy when your
+						container and selection allow it, or re-encode with custom format,
+						codecs, resolution, and quality. Codec support depends on your
+						browser.
 					</p>
 				</article>
 			</div>
@@ -208,8 +253,9 @@ import { timelineHTML } from "../scripts/timeline.js";
 				<article>
 					<h3>Arrange the workbench</h3>
 					<p>
-						Resize panels, or hold <kbd>⌥</kbd> and drag one into a split or tab
-						group. YAFFW remembers your layout.
+						Resize panels, hold <kbd>⌥</kbd> and drag one into a split or tab
+						group, or switch between Dark, Light, and System appearance. YAFFW
+						remembers your layout.
 					</p>
 				</article>
 				<article>
@@ -222,130 +268,89 @@ import { timelineHTML } from "../scripts/timeline.js";
 				<article>
 					<h3>Preview and inspect</h3>
 					<p>
-						Zoom the timeline, step frames, change preview speed, or go
-						fullscreen. Preview volume and speed do not change the export.
+						Scrub live frames, click, drag, or two-finger swipe timecodes, step
+						frames, or change preview speed without pausing playback. Preview
+						volume and speed do not change the export.
 					</p>
 				</article>
 			</div>
+			<dl class="formats-strip" aria-label="What works in YAFFW">
+				<div>
+					<dt>Containers</dt>
+					<dd>
+						Open MP4, MOV, MKV, and WebM files; export to MP4, MOV, WebM, or MKV
+						depending on your browser.
+					</dd>
+				</div>
+				<div>
+					<dt>Audio tracks</dt>
+					<dd>
+						Multi-track recordings (such as OBS mic + desktop captures), live
+						stereo meters, solo monitoring, and one-sided stereo fixes.
+					</dd>
+				</div>
+				<div>
+					<dt>Fast path</dt>
+					<dd>
+						Stream-copy when preserving source video settings, GPU-accelerated
+						live scrubbing, and hardware WebCodecs encoding.
+					</dd>
+				</div>
+			</dl>
 		</div>
 	</section>
 
 	<!-- ───────────────────────────── Shortcuts ───────────────────────────── -->
 	<section class="section" id="shortcuts" tabindex="-1" data-scroll-target>
-		<div class="container">
-			<details class="keyboard-disclosure" data-keyboard-disclosure>
-				<summary>
-					<h2>Try keyboard controls</h2>
-				</summary>
-				<div class="try">
-					<div>
-						<ul class="try__list">
-							<li data-row="0">
-								<span class="keycaps">
-									<kbd class="cap cap--wide">Space</kbd>
-									<i>or</i>
-									<kbd class="cap">K</kbd>
-								</span>
-								<span>Play / pause</span>
-							</li>
-							<li data-row="1">
-								<span class="keycaps">
-									<kbd class="cap">←</kbd>
-									<kbd class="cap">→</kbd>
-								</span>
-								<span>Seek one second</span>
-							</li>
-							<li data-row="2">
-								<span class="keycaps">
-									<kbd class="cap">J</kbd>
-									<kbd class="cap">L</kbd>
-								</span>
-								<span>Seek ten seconds</span>
-							</li>
-							<li data-row="3">
-								<span class="keycaps">
-									<kbd class="cap cap--wide">⇧ Shift</kbd>
-									<i>+</i>
-									<kbd class="cap">←</kbd>
-									<kbd class="cap">→</kbd>
-								</span>
-								<span>Step one frame</span>
-							</li>
-							<li data-row="4">
-								<span class="keycaps">
-									<kbd class="cap">[</kbd>
-									<kbd class="cap">]</kbd>
-								</span>
-								<span>Set selection start / end at the playhead</span>
-							</li>
-						</ul>
-						<p class="try-note">
-							Shortcuts pause while you're editing an input, using a dialog, or
-							exporting.
-						</p>
-					</div>
-					<div
-						class="try__player product-surface workbench light"
-						data-try
-						tabindex="-1"
-					>
-						<p class="enhancement-note">
-							Static demo. Interactive controls require JavaScript.
-						</p>
-						<div class="try__time mono">
-							<output data-out="timecode">00:00:00.000</output>
-						</div>
-						<Fragment set:html={timelineHTML({ ruler: false, video: false })} />
-						<div class="try__foot">
-							<button
-								class="t-btn t-btn--play"
-								type="button"
-								disabled
-								data-play
-								aria-label="Play"
-							>
-								<svg class="i-play" viewBox="0 0 16 16" aria-hidden="true">
-									<path d="M5 3.5v9l7-4.5z" fill="currentColor" />
-								</svg>
-								<svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true">
-									<path
-										d="M4.5 3.5h2.5v9H4.5zM9 3.5h2.5v9H9z"
-										fill="currentColor"
-									/>
-								</svg>
-							</button>
-							<button
-								class="t-btn"
-								type="button"
-								disabled
-								data-loop
-								aria-pressed="false"
-								aria-label="Loop selection"
-							>
-								<svg viewBox="0 0 16 16" aria-hidden="true">
-									<path
-										d="M3 7V6a2 2 0 0 1 2-2h7l-2-2M13 9v1a2 2 0 0 1-2 2H4l2 2"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="1.4"
-									/>
-								</svg>
-							</button>
-							<span class="mono try__range">
-								Selection{" "}
-								<output data-out="start" data-short>
-									00:00.000
-								</output>{" "}
-								–{" "}
-								<output data-out="end" data-short>
-									01:33.525
-								</output>
-							</span>
-							<span class="try__hint" data-hint></span>
-						</div>
-					</div>
-				</div>
-			</details>
+		<div class="container shortcuts">
+			<div class="shortcuts__intro">
+				<p class="chapter-label">Shortcuts</p>
+				<h2 class="section__title">Edit from the keyboard.</h2>
+				<p class="chapter-lead">
+					Shortcuts pause while you’re editing a timecode or volume, using a
+					dialog, or exporting.
+				</p>
+			</div>
+			<ul class="shortcuts__list">
+				<li>
+					<span class="keycaps">
+						<kbd class="cap cap--wide">Space</kbd>
+						<i>or</i>
+						<kbd class="cap">K</kbd>
+					</span>
+					<span>Play / pause</span>
+				</li>
+				<li>
+					<span class="keycaps">
+						<kbd class="cap">←</kbd>
+						<kbd class="cap">→</kbd>
+					</span>
+					<span>Seek one second</span>
+				</li>
+				<li>
+					<span class="keycaps">
+						<kbd class="cap">J</kbd>
+						<kbd class="cap">L</kbd>
+					</span>
+					<span>Seek ten seconds</span>
+				</li>
+				<li>
+					<span class="keycaps">
+						<kbd class="cap cap--wide">⇧ Shift</kbd>
+						<i>+</i>
+						<kbd class="cap">←</kbd>
+						<kbd class="cap">→</kbd>
+					</span>
+					<span>Step one frame</span>
+				</li>
+				<li>
+					<span class="keycaps">
+						<kbd class="cap">[</kbd>
+						<kbd class="cap">]</kbd>
+					</span>
+					<span>Set selection start / end at the playhead</span>
+				</li>
+			</ul>
 		</div>
 	</section>
 
@@ -529,14 +534,18 @@ pnpm dev`}</code>
 							<a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API">
 								Web Audio
 							</a>
+							<a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API">
+								WebGPU
+							</a>
 						</dd>
 					</div>
 					<div>
 						<dt>Libraries and frameworks</dt>
 						<dd>
 							<a href="https://mediabunny.dev/">Mediabunny</a>
-							<a href="https://wavesurfer.xyz/">wavesurfer.js</a>
 							<a href="https://react.dev/">React</a>
+							<a href="https://base-ui.com/">Base UI</a>
+							<a href="https://videojs.org/">Video.js</a>
 							<a href="https://tailwindcss.com/">Tailwind CSS</a>
 							<a href="https://ui.shadcn.com/">shadcn/ui</a>
 						</dd>

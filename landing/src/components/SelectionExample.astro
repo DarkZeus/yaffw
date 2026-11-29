@@ -147,7 +147,12 @@ import { timelineHTML } from "../scripts/timeline.js";
 					</svg>
 				</button>
 			</div>
-			<output class="timecode mono" data-out="timecode">
+			<output
+				class="timecode mono"
+				data-out="timecode"
+				data-scrub-timecode
+				title="Drag or two-finger swipe horizontally to scrub (Shift faster, ⌘/Ctrl finer)"
+			>
 				00:00:00.000
 			</output>
 		</div>
@@ -160,5 +165,10 @@ import { timelineHTML } from "../scripts/timeline.js";
 			</div>
 			<Fragment set:html={timelineHTML({ video: false })} />
 		</div>
+		<p class="demo__hints">
+			Drag handles or range, drag the timecode to scrub, or press{" "}
+			<kbd>Space</kbd> / <kbd>K</kbd>, <kbd>←</kbd> <kbd>→</kbd>, <kbd>J</kbd> /{" "}
+			<kbd>L</kbd>, and <kbd>[</kbd> <kbd>]</kbd>.
+		</p>
 	</div>
 </details>
