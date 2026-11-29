@@ -1,11 +1,15 @@
 import type { MediaTimeUs } from "@/editor-core/model";
-import { type ScrubCanvas, createScrubCanvas } from "./scrub-canvas";
+import {
+	type ScrubFrameImage,
+	closeScrubFrameImage,
+	createScrubCanvas,
+} from "./scrub-canvas";
 
 const DEFAULT_CACHE_BUDGET_BYTES = 48 * 1024 * 1024;
 
 type CachedScrubFrame = {
 	byteSize: number;
-	canvas: ScrubCanvas;
+	image: ScrubFrameImage;
 };
 
 export type ScrubFrameCanvasContext =
@@ -14,7 +18,7 @@ export type ScrubFrameCanvasContext =
 
 export type ScrubFrameCache = {
 	clear: () => void;
-	get: (timestampUs: MediaTimeUs) => ScrubCanvas | null;
+	get: (timestampUs: MediaTimeUs) => ScrubFrameImage | null;
 	setDrawn: (
 		timestampUs: MediaTimeUs,
 		width: number,
@@ -31,13 +35,45 @@ export function createScrubFrameCache({
 	const entries = new Map<MediaTimeUs, CachedScrubFrame>();
 	const maximumBytes = Math.max(0, Math.floor(byteBudget));
 	let retainedBytes = 0;
+	let scratchCanvas: OffscreenCanvas | null = null;
+	let scratchContext: OffscreenCanvasRenderingContext2D | null = null;
+
+	function acquireScratchCanvas(width: number, height: number) {
+		if (
+			typeof OffscreenCanvas === "undefined" ||
+			typeof OffscreenCanvas.prototype.transferToImageBitmap !== "function"
+		) {
+			return null;
+		}
+		if (!scratchCanvas) {
+			scratchCanvas = new OffscreenCanvas(width, height);
+			scratchContext = scratchCanvas.getContext("2d");
+		}
+		if (!scratchContext) {
+			return null;
+		}
+		if (scratchCanvas.width !== width) {
+			scratchCanvas.width = width;
+		}
+		if (scratchCanvas.height !== height) {
+			scratchCanvas.height = height;
+		}
+		scratchContext.clearRect(0, 0, width, height);
+		return { canvas: scratchCanvas, context: scratchContext };
+	}
 
 	function clear() {
 		for (const entry of entries.values()) {
-			releaseCanvas(entry.canvas);
+			closeScrubFrameImage(entry.image);
 		}
 		entries.clear();
 		retainedBytes = 0;
+		if (scratchCanvas) {
+			scratchCanvas.width = 0;
+			scratchCanvas.height = 0;
+			scratchCanvas = null;
+			scratchContext = null;
+		}
 	}
 
 	return {
@@ -50,7 +86,7 @@ export function createScrubFrameCache({
 
 			entries.delete(timestampUs);
 			entries.set(timestampUs, entry);
-			return entry.canvas;
+			return entry.image;
 		},
 		setDrawn(timestampUs, width, height, draw) {
 			if (maximumBytes === 0) {
@@ -64,22 +100,32 @@ export function createScrubFrameCache({
 				return false;
 			}
 
-			const canvas = createScrubCanvas(safeWidth, safeHeight);
-			const context = canvas.getContext("2d") as ScrubFrameCanvasContext | null;
-			if (!context) {
-				releaseCanvas(canvas);
-				return false;
+			let image: ScrubFrameImage;
+			const scratch = acquireScratchCanvas(safeWidth, safeHeight);
+			if (scratch) {
+				draw(scratch.context);
+				image = scratch.canvas.transferToImageBitmap();
+			} else {
+				const canvas = createScrubCanvas(safeWidth, safeHeight);
+				const context = canvas.getContext(
+					"2d",
+				) as ScrubFrameCanvasContext | null;
+				if (!context) {
+					closeScrubFrameImage(canvas);
+					return false;
+				}
+				draw(context);
+				image = canvas;
 			}
-			draw(context);
 
 			const previous = entries.get(timestampUs);
 			if (previous) {
 				entries.delete(timestampUs);
 				retainedBytes -= previous.byteSize;
-				releaseCanvas(previous.canvas);
+				closeScrubFrameImage(previous.image);
 			}
 
-			entries.set(timestampUs, { byteSize, canvas });
+			entries.set(timestampUs, { byteSize, image });
 			retainedBytes += byteSize;
 
 			while (retainedBytes > maximumBytes) {
@@ -92,15 +138,10 @@ export function createScrubFrameCache({
 
 				entries.delete(oldest[0]);
 				retainedBytes -= oldest[1].byteSize;
-				releaseCanvas(oldest[1].canvas);
+				closeScrubFrameImage(oldest[1].image);
 			}
 
 			return true;
 		},
 	};
-}
-
-function releaseCanvas(canvas: ScrubCanvas) {
-	canvas.width = 0;
-	canvas.height = 0;
 }

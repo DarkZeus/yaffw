@@ -12,9 +12,20 @@ import {
 	type ScrubFrameRequestOptions,
 	createMediabunnyScrubFrameProvider,
 } from "./mediabunny-scrub-frame-provider";
-import type { ScrubCanvas } from "./scrub-canvas";
+import {
+	type ScrubFrameImage,
+	closeScrubFrameImage,
+	isImageBitmap,
+} from "./scrub-canvas";
 
 const MAX_SCRUB_FRAME_ALIASES = 256;
+const MAIN_FRAME_CACHE_BUDGET_BYTES = 32 * 1024 * 1024;
+
+type CachedMainFrame = {
+	byteSize: number;
+	image: ScrubFrameImage;
+	owned: boolean;
+};
 
 type ScrubTarget = {
 	awaitingNativeSeek: boolean;
@@ -23,7 +34,7 @@ type ScrubTarget = {
 };
 
 type ScrubSession = {
-	frameAliases: Map<MediaTimeUs, ScrubCanvas>;
+	frameCache: MainScrubFrameCache;
 	provider: ScrubFrameProvider;
 	target: ScrubTarget | null;
 };
@@ -59,7 +70,7 @@ export function useScrubPreview({
 	const primaryVideoTrack = asset.tracks.video[0];
 
 	useEffect(() => {
-		const frameAliases = new Map<MediaTimeUs, ScrubCanvas>();
+		const frameCache = createMainScrubFrameCache();
 		setVisible(false);
 
 		const provider = createMediabunnyScrubFrameProvider({
@@ -74,11 +85,23 @@ export function useScrubPreview({
 					target.requestId !== frame.requestId ||
 					target.timestampUs !== frame.timestampUs
 				) {
+					if (frame.owned) {
+						closeScrubFrameImage(frame.canvas);
+					}
 					return;
 				}
 
-				rememberFrameAlias(frameAliases, target.timestampUs, frame.canvas);
-				if (drawScrubFrame(canvasRef.current, frame.canvas)) {
+				const drawn = drawScrubFrame(canvasRef.current, frame.canvas);
+				const retained = frameCache.set(
+					target.timestampUs,
+					frame.actualTimestampUs,
+					frame.canvas,
+					Boolean(frame.owned),
+				);
+				if (!retained && frame.owned) {
+					closeScrubFrameImage(frame.canvas);
+				}
+				if (drawn) {
 					setVisible(true);
 				}
 			},
@@ -87,14 +110,14 @@ export function useScrubPreview({
 			},
 			source,
 		});
-		const session: ScrubSession = { frameAliases, provider, target: null };
+		const session: ScrubSession = { frameCache, provider, target: null };
 		sessionRef.current = session;
 		provider.warm();
 
 		const dispose = () => {
 			if (sessionRef.current === session) sessionRef.current = null;
 			provider.dispose();
-			frameAliases.clear();
+			frameCache.clear();
 		};
 		const registration = activeMediaAssetCleanupScope?.registerCleanup(dispose);
 
@@ -127,7 +150,7 @@ export function useScrubPreview({
 			const requestId = session.provider.requestFrame(timestampUs, options);
 			session.target = { awaitingNativeSeek: false, requestId, timestampUs };
 
-			const cached = readFrameAlias(session.frameAliases, timestampUs);
+			const cached = session.frameCache.get(timestampUs);
 			if (cached && drawScrubFrame(canvasRef.current, cached)) {
 				setVisible(true);
 			}
@@ -170,43 +193,117 @@ export function useScrubPreview({
 	};
 }
 
-function rememberFrameAlias(
-	aliases: Map<MediaTimeUs, ScrubCanvas>,
-	timestampUs: MediaTimeUs,
-	canvas: ScrubCanvas,
-) {
-	aliases.delete(timestampUs);
-	aliases.set(timestampUs, canvas);
-	while (aliases.size > MAX_SCRUB_FRAME_ALIASES) {
-		const oldestKey = aliases.keys().next().value;
-		if (oldestKey === undefined) break;
-		aliases.delete(oldestKey);
-	}
-}
+type MainScrubFrameCache = {
+	clear: () => void;
+	get: (requestTimestampUs: MediaTimeUs) => ScrubFrameImage | null;
+	set: (
+		requestTimestampUs: MediaTimeUs,
+		actualTimestampUs: MediaTimeUs,
+		image: ScrubFrameImage,
+		owned: boolean,
+	) => boolean;
+};
 
-function readFrameAlias(
-	aliases: Map<MediaTimeUs, ScrubCanvas>,
-	timestampUs: MediaTimeUs,
-): ScrubCanvas | null {
-	const canvas = aliases.get(timestampUs);
-	if (!canvas) {
-		return null;
+function createMainScrubFrameCache(
+	byteBudget = MAIN_FRAME_CACHE_BUDGET_BYTES,
+): MainScrubFrameCache {
+	const frames = new Map<MediaTimeUs, CachedMainFrame>();
+	const aliases = new Map<MediaTimeUs, MediaTimeUs>();
+	let retainedBytes = 0;
+
+	function releaseEntry(entry: CachedMainFrame) {
+		if (entry.owned) {
+			closeScrubFrameImage(entry.image);
+		}
 	}
-	if (
-		sourceDimension(canvas, "width") <= 0 ||
-		sourceDimension(canvas, "height") <= 0
-	) {
-		aliases.delete(timestampUs);
-		return null;
+
+	function deleteFrame(actualTimestampUs: MediaTimeUs) {
+		const existing = frames.get(actualTimestampUs);
+		if (!existing) return;
+		frames.delete(actualTimestampUs);
+		retainedBytes -= existing.byteSize;
+		releaseEntry(existing);
 	}
-	aliases.delete(timestampUs);
-	aliases.set(timestampUs, canvas);
-	return canvas;
+
+	return {
+		clear() {
+			for (const entry of frames.values()) {
+				releaseEntry(entry);
+			}
+			frames.clear();
+			aliases.clear();
+			retainedBytes = 0;
+		},
+		get(requestTimestampUs) {
+			const actualTimestampUs = aliases.get(requestTimestampUs);
+			if (actualTimestampUs === undefined) {
+				return null;
+			}
+			const entry = frames.get(actualTimestampUs);
+			if (!entry) {
+				aliases.delete(requestTimestampUs);
+				return null;
+			}
+			if (
+				sourceDimension(entry.image, "width") <= 0 ||
+				sourceDimension(entry.image, "height") <= 0
+			) {
+				aliases.delete(requestTimestampUs);
+				deleteFrame(actualTimestampUs);
+				return null;
+			}
+			// Touch LRU order.
+			aliases.delete(requestTimestampUs);
+			aliases.set(requestTimestampUs, actualTimestampUs);
+			frames.delete(actualTimestampUs);
+			frames.set(actualTimestampUs, entry);
+			return entry.image;
+		},
+		set(requestTimestampUs, actualTimestampUs, image, owned) {
+			const width = sourceDimension(image, "width");
+			const height = sourceDimension(image, "height");
+			const byteSize = width * height * 4;
+			if (width <= 0 || height <= 0 || byteSize > byteBudget) {
+				return false;
+			}
+
+			const existing = frames.get(actualTimestampUs);
+			if (existing) {
+				if (existing.image === image) {
+					frames.delete(actualTimestampUs);
+					frames.set(actualTimestampUs, existing);
+				} else {
+					deleteFrame(actualTimestampUs);
+					frames.set(actualTimestampUs, { byteSize, image, owned });
+					retainedBytes += byteSize;
+				}
+			} else {
+				frames.set(actualTimestampUs, { byteSize, image, owned });
+				retainedBytes += byteSize;
+			}
+
+			aliases.delete(requestTimestampUs);
+			aliases.set(requestTimestampUs, actualTimestampUs);
+			while (aliases.size > MAX_SCRUB_FRAME_ALIASES) {
+				const oldestAlias = aliases.keys().next().value;
+				if (oldestAlias === undefined) break;
+				aliases.delete(oldestAlias);
+			}
+
+			while (retainedBytes > byteBudget) {
+				const oldestKey = frames.keys().next().value;
+				if (oldestKey === undefined) break;
+				deleteFrame(oldestKey);
+			}
+
+			return true;
+		},
+	};
 }
 
 function drawScrubFrame(
 	target: HTMLCanvasElement | null,
-	source: CanvasImageSource,
+	source: ScrubFrameImage,
 ) {
 	if (!target) {
 		return false;
@@ -236,14 +333,12 @@ function drawScrubFrame(
 }
 
 function sourceDimension(
-	source: CanvasImageSource,
+	source: ScrubFrameImage,
 	dimension: "height" | "width",
 ) {
-	const sourceWithDimensions = source as {
-		height?: unknown;
-		width?: unknown;
-	};
-	const value = sourceWithDimensions[dimension];
-
+	if (isImageBitmap(source)) {
+		return Math.max(0, Math.floor(source[dimension]));
+	}
+	const value = source[dimension];
 	return typeof value === "number" ? Math.max(0, Math.floor(value)) : 0;
 }

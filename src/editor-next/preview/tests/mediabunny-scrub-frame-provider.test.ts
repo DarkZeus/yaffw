@@ -18,6 +18,55 @@ const mediabunnyMock = vi.hoisted(() => ({
 	sampleSinkOptions: [] as unknown[],
 }));
 
+const scrubWorkerMock = vi.hoisted(() => ({
+	instances: [] as Array<{
+		dispatch: (type: string, event: unknown) => void;
+		postMessage: ReturnType<typeof vi.fn>;
+		terminate: ReturnType<typeof vi.fn>;
+	}>,
+	throwOnConstruct: null as Error | null,
+}));
+
+vi.mock("../scrub/mediabunny-scrub-frame-provider.worker?worker", () => {
+	class MockScrubWorker {
+		private listeners = new Map<string, Set<(event: unknown) => void>>();
+
+		addEventListener = vi.fn(
+			(type: string, listener: (event: unknown) => void) => {
+				const set = this.listeners.get(type) ?? new Set();
+				set.add(listener);
+				this.listeners.set(type, set);
+			},
+		);
+
+		removeEventListener = vi.fn(
+			(type: string, listener: (event: unknown) => void) => {
+				this.listeners.get(type)?.delete(listener);
+			},
+		);
+
+		postMessage = vi.fn();
+		terminate = vi.fn();
+
+		constructor() {
+			if (scrubWorkerMock.throwOnConstruct) {
+				throw scrubWorkerMock.throwOnConstruct;
+			}
+			scrubWorkerMock.instances.push(this);
+		}
+
+		dispatch(type: string, event: unknown) {
+			for (const listener of this.listeners.get(type) ?? []) {
+				listener(event);
+			}
+		}
+	}
+
+	return {
+		default: MockScrubWorker,
+	};
+});
+
 vi.mock("mediabunny", () => {
 	class MockPacket {
 		microsecondTimestamp: number;
@@ -152,9 +201,14 @@ class MockOffscreenCanvas {
 import {
 	type ScrubFrame,
 	createMediabunnyScrubFrameProvider,
+	disposeScrubWorker,
 } from "../scrub/mediabunny-scrub-frame-provider";
+import { createScrubFrameCache } from "../scrub/scrub-frame-cache";
 
 beforeEach(() => {
+	disposeScrubWorker();
+	scrubWorkerMock.instances = [];
+	scrubWorkerMock.throwOnConstruct = null;
 	mediabunnyMock.beforeKeyPacket = null;
 	mediabunnyMock.beforePacket = null;
 	mediabunnyMock.beforeSample = null;
@@ -174,6 +228,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	disposeScrubWorker();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
@@ -348,6 +403,197 @@ describe("Mediabunny scrub frame provider", () => {
 		} finally {
 			provider.dispose();
 		}
+	});
+});
+
+describe("off-main-thread scrub worker and ImageBitmap transfer", () => {
+	function createMockBitmap(width = 640, height = 360) {
+		return {
+			close: vi.fn(),
+			height,
+			width,
+		} as unknown as ImageBitmap & { close: ReturnType<typeof vi.fn> };
+	}
+
+	it("runs scrub decoding in a persistent worker, closes stale bitmaps, and reuses the worker across files", () => {
+		vi.stubGlobal("Worker", vi.fn());
+		vi.stubGlobal("createImageBitmap", vi.fn());
+		vi.useFakeTimers();
+
+		const onFrame = vi.fn();
+		const onUnavailable = vi.fn();
+		const first = createMediabunnyScrubFrameProvider({
+			displayHeight: 1080,
+			displayWidth: 1920,
+			onFrame,
+			onUnavailable,
+			source: new Blob(["a"]),
+		});
+
+		expect(scrubWorkerMock.instances).toHaveLength(1);
+		expect(mediabunnyMock.inputDisposals).toHaveLength(0);
+		const worker = scrubWorkerMock.instances[0]!;
+		const initMsg = worker.postMessage.mock.calls[0]?.[0] as {
+			sessionId: number;
+			type: string;
+		};
+		expect(initMsg.type).toBe("init");
+
+		const req1 = first.requestFrame(1_000_000, { priority: "final" });
+		const req2 = first.requestFrame(2_000_000, { priority: "final" });
+
+		// Stale bitmap for req1 must be closed immediately without calling onFrame.
+		const staleBitmap = createMockBitmap();
+		worker.dispatch("message", {
+			data: {
+				actualTimestampUs: 1_000_000,
+				bitmap: staleBitmap,
+				requestId: req1,
+				requestedAtMs: 0,
+				sessionId: initMsg.sessionId,
+				timestampUs: 1_000_000,
+				type: "frame",
+			},
+		});
+		expect(staleBitmap.close).toHaveBeenCalledTimes(1);
+		expect(onFrame).not.toHaveBeenCalled();
+
+		// Latest bitmap for req2 is delivered as owned ImageBitmap.
+		const freshBitmap = createMockBitmap();
+		worker.dispatch("message", {
+			data: {
+				actualTimestampUs: 2_000_000,
+				bitmap: freshBitmap,
+				requestId: req2,
+				requestedAtMs: 0,
+				sessionId: initMsg.sessionId,
+				timestampUs: 2_000_000,
+				type: "frame",
+			},
+		});
+		expect(freshBitmap.close).not.toHaveBeenCalled();
+		expect(onFrame).toHaveBeenCalledWith(
+			expect.objectContaining({
+				actualTimestampUs: 2_000_000,
+				canvas: freshBitmap,
+				owned: true,
+				requestId: req2,
+				timestampUs: 2_000_000,
+			}),
+		);
+
+		// Disposing sends dispose to worker without terminating it immediately.
+		first.dispose();
+		expect(worker.terminate).not.toHaveBeenCalled();
+		expect(worker.postMessage.mock.calls.at(-1)?.[0]).toEqual({
+			sessionId: initMsg.sessionId,
+			type: "dispose",
+		});
+
+		// Reopening a second file reuses the same warm worker.
+		const second = createMediabunnyScrubFrameProvider({
+			onFrame: vi.fn(),
+			source: new Blob(["b"]),
+		});
+		expect(scrubWorkerMock.instances).toHaveLength(1);
+		second.dispose();
+
+		// After idle window with 0 active sessions, worker terminates cleanly.
+		vi.advanceTimersByTime(45_000);
+		expect(worker.terminate).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps domain-level unavailable from the worker final without falling back to main thread", () => {
+		vi.stubGlobal("Worker", vi.fn());
+		vi.stubGlobal("createImageBitmap", vi.fn());
+
+		const onUnavailable = vi.fn();
+		const provider = createMediabunnyScrubFrameProvider({
+			onFrame: vi.fn(),
+			onUnavailable,
+			source: new Blob(["audio-only"]),
+		});
+		const worker = scrubWorkerMock.instances[0]!;
+		const initMsg = worker.postMessage.mock.calls[0]?.[0] as {
+			sessionId: number;
+		};
+		worker.dispatch("message", {
+			data: {
+				reason: "The active media asset has no video track to scrub.",
+				sessionId: initMsg.sessionId,
+				type: "unavailable",
+			},
+		});
+
+		expect(onUnavailable).toHaveBeenCalledWith(
+			"The active media asset has no video track to scrub.",
+		);
+		expect(mediabunnyMock.inputDisposals).toHaveLength(0);
+		provider.dispose();
+	});
+
+	it("falls back to current-thread decoding and replays pending request when the worker crashes", async () => {
+		vi.stubGlobal("Worker", vi.fn());
+		vi.stubGlobal("createImageBitmap", vi.fn());
+
+		const onFrame = vi.fn();
+		const provider = createMediabunnyScrubFrameProvider({
+			displayHeight: 720,
+			displayWidth: 1280,
+			onFrame,
+			source: new Blob(["video"]),
+		});
+		const worker = scrubWorkerMock.instances[0]!;
+		const reqId = provider.requestFrame(5_000_000, { priority: "final" });
+
+		worker.dispatch("error", { message: "Worker crashed" });
+		expect(worker.terminate).toHaveBeenCalledTimes(1);
+
+		await waitForCondition(() => onFrame.mock.calls.length === 1);
+		expect(onFrame.mock.calls[0]?.[0]).toMatchObject({
+			actualTimestampUs: 5_000_000,
+			requestId: reqId,
+			timestampUs: 5_000_000,
+		});
+		provider.dispose();
+	});
+
+	it("reuses a single scratch OffscreenCanvas and closes evicted ImageBitmaps in ScrubFrameCache", () => {
+		const bitmaps: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+		let constructedCanvases = 0;
+
+		class TransferableOffscreenCanvas extends MockOffscreenCanvas {
+			constructor(width: number, height: number) {
+				super(width, height);
+				constructedCanvases += 1;
+			}
+
+			transferToImageBitmap() {
+				const bitmap = {
+					close: vi.fn(),
+					height: this.height,
+					width: this.width,
+				};
+				bitmaps.push(bitmap);
+				return bitmap as unknown as ImageBitmap;
+			}
+		}
+
+		vi.stubGlobal("OffscreenCanvas", TransferableOffscreenCanvas);
+		// Budget fits exactly 2 frames of 10x10 RGBA (400 bytes each = 800 bytes).
+		const cache = createScrubFrameCache({ byteBudget: 800 });
+		expect(cache.setDrawn(1, 10, 10, vi.fn())).toBe(true);
+		expect(cache.setDrawn(2, 10, 10, vi.fn())).toBe(true);
+		expect(cache.setDrawn(3, 10, 10, vi.fn())).toBe(true);
+
+		expect(constructedCanvases).toBe(1);
+		expect(bitmaps[0]?.close).toHaveBeenCalledTimes(1);
+		expect(bitmaps[1]?.close).not.toHaveBeenCalled();
+		expect(bitmaps[2]?.close).not.toHaveBeenCalled();
+
+		cache.clear();
+		expect(bitmaps[1]?.close).toHaveBeenCalledTimes(1);
+		expect(bitmaps[2]?.close).toHaveBeenCalledTimes(1);
 	});
 });
 
