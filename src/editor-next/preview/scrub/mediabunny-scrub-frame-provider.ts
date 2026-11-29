@@ -125,8 +125,12 @@ export function createMediabunnyScrubFrameProvider(
 		const host = acquireSharedWorker();
 		host.sessions.set(sessionId, {
 			onFrame: (message) => {
+				const transferred = message.videoFrame ?? message.bitmap;
+				if (!transferred) {
+					return;
+				}
 				if (disposed || message.requestId !== latestRequestId) {
-					message.bitmap.close();
+					transferred.close();
 					return;
 				}
 				lastPendingRequest = null;
@@ -135,11 +139,17 @@ export function createMediabunnyScrubFrameProvider(
 						? { actualDurationUs: message.actualDurationUs }
 						: {}),
 					actualTimestampUs: message.actualTimestampUs,
-					canvas: message.bitmap,
+					canvas: transferred,
+					...(message.flip !== undefined ? { flip: message.flip } : {}),
+					...(message.height !== undefined ? { height: message.height } : {}),
 					owned: true,
 					requestId: message.requestId,
 					requestedAtMs: message.requestedAtMs,
+					...(message.rotation !== undefined
+						? { rotation: message.rotation }
+						: {}),
 					timestampUs: message.timestampUs,
+					...(message.width !== undefined ? { width: message.width } : {}),
 				});
 			},
 			onUnavailable: (reason) => {
@@ -260,7 +270,8 @@ function acquireSharedWorker(): SharedScrubWorker {
 			const session = host.sessions.get(message.sessionId);
 			if (!session) {
 				if (message.type === "frame") {
-					message.bitmap.close();
+					message.videoFrame?.close();
+					message.bitmap?.close();
 				}
 				return;
 			}

@@ -4,6 +4,11 @@ import {
 	type ScrubFrameProvider,
 	createMediabunnyScrubFrameCore,
 } from "./mediabunny-scrub-frame-core";
+import {
+	type ScrubFrameRotation,
+	closeScrubUploadImage,
+	isVideoFrame,
+} from "./scrub-gpu-renderer";
 
 export type ScrubWorkerInboundMessage =
 	| {
@@ -40,12 +45,17 @@ export type ScrubWorkerOutboundMessage =
 	| {
 			actualDurationUs?: MediaTimeUs;
 			actualTimestampUs: MediaTimeUs;
-			bitmap: ImageBitmap;
+			bitmap?: ImageBitmap;
+			flip?: boolean;
+			height?: number;
 			requestId: number;
 			requestedAtMs: number;
+			rotation?: ScrubFrameRotation;
 			sessionId: number;
 			timestampUs: MediaTimeUs;
 			type: "frame";
+			videoFrame?: VideoFrame;
+			width?: number;
 	  }
 	| {
 			reason: string;
@@ -85,8 +95,36 @@ async function emitTransferredFrame(session: ActiveSession, frame: ScrubFrame) {
 		sessions.get(session.id) !== session ||
 		frame.requestId !== session.latestRequestId
 	) {
+		if (frame.owned) {
+			closeScrubUploadImage(frame.canvas);
+		}
 		return;
 	}
+
+	if (isVideoFrame(frame.canvas)) {
+		const videoFrame = frame.canvas;
+		workerScope.postMessage(
+			{
+				...(frame.actualDurationUs !== undefined
+					? { actualDurationUs: frame.actualDurationUs }
+					: {}),
+				actualTimestampUs: frame.actualTimestampUs,
+				...(frame.flip !== undefined ? { flip: frame.flip } : {}),
+				...(frame.height !== undefined ? { height: frame.height } : {}),
+				requestId: frame.requestId,
+				requestedAtMs: frame.requestedAtMs,
+				...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+				sessionId: session.id,
+				timestampUs: frame.timestampUs,
+				type: "frame",
+				videoFrame,
+				...(frame.width !== undefined ? { width: frame.width } : {}),
+			},
+			[videoFrame],
+		);
+		return;
+	}
+
 	let bitmap: ImageBitmap;
 	try {
 		bitmap = await createImageBitmap(frame.canvas);

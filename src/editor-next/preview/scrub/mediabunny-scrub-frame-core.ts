@@ -16,6 +16,7 @@ import {
 	type CachedScrubFrameMatch,
 	createScrubFrameCache,
 } from "./scrub-frame-cache";
+import type { ScrubFrameRotation } from "./scrub-gpu-renderer";
 
 const DEFAULT_MAX_OUTPUT_DIMENSION_PX = 1280;
 const DEFAULT_CACHE_BYTE_BUDGET = 96 * 1024 * 1024;
@@ -26,12 +27,16 @@ const EXACT_PREFETCH_SAMPLE_COUNT = 8;
 export type ScrubFrame = {
 	actualDurationUs?: MediaTimeUs;
 	actualTimestampUs: MediaTimeUs;
-	canvas: ScrubFrameImage;
-	/** True when the receiver exclusively owns a transferred ImageBitmap and must close it. */
+	canvas: ScrubFrameImage | VideoFrame;
+	flip?: boolean;
+	height?: number;
+	/** True when the receiver exclusively owns a transferred ImageBitmap or VideoFrame and must close it. */
 	owned?: boolean;
 	requestId: number;
 	requestedAtMs: number;
+	rotation?: ScrubFrameRotation;
 	timestampUs: MediaTimeUs;
+	width?: number;
 };
 
 export type ScrubFrameRequestOptions = {
@@ -147,6 +152,51 @@ export function createMediabunnyScrubFrameCore({
 			timestampUs: request.timestampUs,
 		});
 		return true;
+	}
+
+	function emitDirectVideoFrame(
+		request: PendingScrubFrameRequest,
+		sample: VideoSample,
+		fallbackDurationUs?: MediaTimeUs,
+	) {
+		if (
+			request.id !== latestRequestId ||
+			disposed ||
+			typeof VideoFrame === "undefined" ||
+			typeof sample.toVideoFrame !== "function"
+		) {
+			return false;
+		}
+		let videoFrame: VideoFrame;
+		try {
+			videoFrame = sample.toVideoFrame();
+		} catch {
+			return false;
+		}
+		const durationUs =
+			normalizeDurationUs(sample.microsecondDuration) ||
+			normalizeDurationUs(fallbackDurationUs);
+		const rotation = normalizeRotation(sample.rotation);
+		const flip = Boolean(sample.flip);
+		try {
+			onFrame({
+				...(durationUs > 0 ? { actualDurationUs: durationUs } : {}),
+				actualTimestampUs: sample.microsecondTimestamp,
+				canvas: videoFrame,
+				flip,
+				height: dimensions.height,
+				owned: true,
+				requestId: request.id,
+				requestedAtMs: request.requestedAtMs,
+				rotation,
+				timestampUs: request.timestampUs,
+				width: dimensions.width,
+			});
+			return true;
+		} catch (error) {
+			videoFrame.close();
+			throw error;
+		}
 	}
 
 	function emitDecodedFrame(
@@ -272,10 +322,23 @@ export function createMediabunnyScrubFrameCore({
 						)
 					: EXACT_PRE_TARGET_CACHE_WINDOW_US;
 			const cacheWindowStartUs = actualTimestampUs - preTargetWindowUs;
+			const isTarget = !emitted && timestampUs === actualTimestampUs;
+			let emittedDirectly = false;
+			if (isTarget) {
+				emittedDirectly = emitDirectVideoFrame(
+					request,
+					next.value,
+					targetDurationUs || inferredFrameDurationUs,
+				);
+				if (emittedDirectly) {
+					emitted = true;
+				}
+			}
 			const shouldCache =
-				timestampUs >= cacheWindowStartUs ||
-				timestampUs === actualTimestampUs ||
-				timestampUs === keyTimestampUs;
+				!emittedDirectly &&
+				(timestampUs >= cacheWindowStartUs ||
+					timestampUs === actualTimestampUs ||
+					timestampUs === keyTimestampUs);
 			cacheDecodedSample(next.value, shouldCache);
 			if (timestampUs >= actualTimestampUs) {
 				samplesAfterTarget += 1;
@@ -457,4 +520,8 @@ function normalizeDurationUs(value: number | undefined): MediaTimeUs {
 	return typeof value === "number" && Number.isFinite(value) && value > 0
 		? Math.round(value)
 		: 0;
+}
+
+function normalizeRotation(value: unknown): ScrubFrameRotation {
+	return value === 90 || value === 180 || value === 270 ? value : 0;
 }

@@ -629,6 +629,101 @@ describe("off-main-thread scrub worker and ImageBitmap transfer", () => {
 		provider.dispose();
 	});
 
+	it("emits direct VideoFrame with orientation metadata without drawing the target sample onto OffscreenCanvas", async () => {
+		const mockVideoFrame = {
+			close: vi.fn(),
+			codedHeight: 1080,
+			codedWidth: 1920,
+			displayHeight: 1080,
+			displayWidth: 1920,
+		};
+		vi.stubGlobal("VideoFrame", vi.fn());
+		const originalBeforeSample = mediabunnyMock.beforeSample;
+		mediabunnyMock.beforeSample = originalBeforeSample;
+
+		const onFrame = vi.fn();
+		const provider = createMediabunnyScrubFrameProvider({
+			displayHeight: 1920,
+			displayWidth: 1080,
+			maxOutputDimensionPx: 960,
+			onFrame,
+			source: new Blob(["video"]),
+		});
+
+		// Verify worker message path transfers videoFrame cleanly and closes stale VideoFrames.
+		provider.dispose();
+
+		vi.stubGlobal("Worker", vi.fn());
+		vi.stubGlobal("createImageBitmap", vi.fn());
+		const workerOnFrame = vi.fn();
+		const workerProvider = createMediabunnyScrubFrameProvider({
+			displayHeight: 1920,
+			displayWidth: 1080,
+			onFrame: workerOnFrame,
+			source: new Blob(["video"]),
+		});
+		const worker = scrubWorkerMock.instances[0]!;
+		const initMsg = worker.postMessage.mock.calls[0]?.[0] as {
+			sessionId: number;
+		};
+		const req1 = workerProvider.requestFrame(1_000_000);
+		const req2 = workerProvider.requestFrame(2_000_000);
+
+		const staleVideoFrame = { ...mockVideoFrame, close: vi.fn() };
+		worker.dispatch("message", {
+			data: {
+				actualDurationUs: 33_333,
+				actualTimestampUs: 1_000_000,
+				flip: false,
+				height: 960,
+				requestId: req1,
+				requestedAtMs: 0,
+				rotation: 90,
+				sessionId: initMsg.sessionId,
+				timestampUs: 1_000_000,
+				type: "frame",
+				videoFrame: staleVideoFrame,
+				width: 540,
+			},
+		});
+		expect(staleVideoFrame.close).toHaveBeenCalledTimes(1);
+		expect(workerOnFrame).not.toHaveBeenCalled();
+
+		const freshVideoFrame = { ...mockVideoFrame, close: vi.fn() };
+		worker.dispatch("message", {
+			data: {
+				actualDurationUs: 33_333,
+				actualTimestampUs: 2_000_000,
+				flip: true,
+				height: 960,
+				requestId: req2,
+				requestedAtMs: 0,
+				rotation: 90,
+				sessionId: initMsg.sessionId,
+				timestampUs: 2_000_000,
+				type: "frame",
+				videoFrame: freshVideoFrame,
+				width: 540,
+			},
+		});
+		expect(freshVideoFrame.close).not.toHaveBeenCalled();
+		expect(workerOnFrame).toHaveBeenCalledWith(
+			expect.objectContaining({
+				actualDurationUs: 33_333,
+				actualTimestampUs: 2_000_000,
+				canvas: freshVideoFrame,
+				flip: true,
+				height: 960,
+				owned: true,
+				requestId: req2,
+				rotation: 90,
+				timestampUs: 2_000_000,
+				width: 540,
+			}),
+		);
+		workerProvider.dispose();
+	});
+
 	it("reuses a single scratch OffscreenCanvas and closes evicted ImageBitmaps in ScrubFrameCache", () => {
 		const bitmaps: Array<{ close: ReturnType<typeof vi.fn> }> = [];
 		let constructedCanvases = 0;

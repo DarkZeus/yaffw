@@ -13,29 +13,16 @@ import {
 	createMediabunnyScrubFrameProvider,
 } from "./mediabunny-scrub-frame-provider";
 import {
-	type ScrubFrameImage,
-	closeScrubFrameImage,
-	isImageBitmap,
-} from "./scrub-canvas";
+	type ScrubSurfaceRenderer,
+	acquireScrubSurfaceRenderer,
+	closeScrubUploadImage,
+	warmScrubGpuDevice,
+} from "./scrub-gpu-renderer";
 
-const MAX_SCRUB_FRAME_ALIASES = 256;
-const MAIN_FRAME_CACHE_BUDGET_BYTES = 64 * 1024 * 1024;
 const MIN_SCRUB_OUTPUT_DIMENSION_PX = 640;
 const MAX_SCRUB_OUTPUT_DIMENSION_PX = 1280;
 const SCRUB_OUTPUT_DIMENSION_BUCKET_PX = 64;
 const MAX_SCRUB_DPR = 1.5;
-
-type CachedMainFrame = {
-	byteSize: number;
-	durationUs: MediaTimeUs;
-	image: ScrubFrameImage;
-	owned: boolean;
-};
-
-type MainScrubFrameMatch = {
-	actualTimestampUs: MediaTimeUs;
-	image: ScrubFrameImage;
-};
 
 type ScrubTarget = {
 	awaitingNativeSeek: boolean;
@@ -44,8 +31,6 @@ type ScrubTarget = {
 };
 
 type ScrubSession = {
-	frameCache: MainScrubFrameCache;
-	lastDrawnActualTimestampUs: MediaTimeUs | null;
 	localTargetSeq: number;
 	maxOutputDimensionPx: number | undefined;
 	provider: ScrubFrameProvider;
@@ -79,12 +64,32 @@ export function useScrubPreview({
 	source: Blob;
 }): ScrubPreview {
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
+	const rendererRef = useRef<ScrubSurfaceRenderer | null>(null);
 	const sessionRef = useRef<ScrubSession | null>(null);
 	const [visible, setVisible] = useState(false);
 	const primaryVideoTrack = asset.tracks.video[0];
 
+	const getRenderer = useCallback((): ScrubSurfaceRenderer | null => {
+		const canvas = canvasRef.current;
+		if (!canvas) {
+			return null;
+		}
+		if (!rendererRef.current) {
+			rendererRef.current = acquireScrubSurfaceRenderer(canvas);
+		}
+		return rendererRef.current;
+	}, []);
+
 	useEffect(() => {
-		const frameCache = createMainScrubFrameCache();
+		return () => {
+			rendererRef.current?.dispose();
+			rendererRef.current = null;
+		};
+	}, []);
+
+	useEffect(() => {
+		void warmScrubGpuDevice();
+		rendererRef.current?.clearCache();
 		setVisible(false);
 		const initialMaxOutputDimensionPx = measureMaxOutputDimensionPx(
 			canvasRef.current,
@@ -106,34 +111,41 @@ export function useScrubPreview({
 					target.timestampUs !== frame.timestampUs
 				) {
 					if (frame.owned) {
-						closeScrubFrameImage(frame.canvas);
+						closeScrubUploadImage(frame.canvas);
 					}
 					return;
 				}
 
-				const drawn = drawScrubFrame(canvasRef.current, frame.canvas);
-				const retained = frameCache.set(
-					target.timestampUs,
-					frame.actualTimestampUs,
-					frame.actualDurationUs ?? 0,
-					frame.canvas,
-					Boolean(frame.owned),
-				);
-				if (!retained && frame.owned) {
-					closeScrubFrameImage(frame.canvas);
-				}
-				if (drawn) {
-					session.lastDrawnActualTimestampUs = frame.actualTimestampUs;
-					if (!session.visible) {
-						session.visible = true;
-						setVisible(true);
+				const renderer = getRenderer();
+				if (!renderer) {
+					if (frame.owned) {
+						closeScrubUploadImage(frame.canvas);
 					}
+					return;
+				}
+
+				const drawn = renderer.presentAndCache({
+					actualDurationUs: frame.actualDurationUs ?? 0,
+					actualTimestampUs: frame.actualTimestampUs,
+					owned: Boolean(frame.owned),
+					requestTimestampUs: target.timestampUs,
+					source: {
+						flip: frame.flip,
+						height: frame.height,
+						image: frame.canvas,
+						rotation: frame.rotation,
+						width: frame.width,
+					},
+				});
+				if (drawn && !session.visible) {
+					session.visible = true;
+					setVisible(true);
 				}
 			},
 			onUnavailable() {
 				const session = sessionRef.current;
 				if (session?.provider === provider) {
-					session.lastDrawnActualTimestampUs = null;
+					rendererRef.current?.resetPresented();
 					session.visible = false;
 					setVisible(false);
 				}
@@ -141,8 +153,6 @@ export function useScrubPreview({
 			source,
 		});
 		const session: ScrubSession = {
-			frameCache,
-			lastDrawnActualTimestampUs: null,
 			localTargetSeq: 0,
 			maxOutputDimensionPx: initialMaxOutputDimensionPx,
 			provider,
@@ -167,7 +177,7 @@ export function useScrubPreview({
 					return;
 				}
 				session.maxOutputDimensionPx = nextMaxOutputDimensionPx;
-				session.frameCache.clear();
+				rendererRef.current?.clearCache();
 				provider.setMaxOutputDimensionPx?.(nextMaxOutputDimensionPx);
 			});
 			resizeObserver.observe(resizeHost);
@@ -177,10 +187,9 @@ export function useScrubPreview({
 			resizeObserver?.disconnect();
 			resizeObserver = null;
 			if (sessionRef.current === session) sessionRef.current = null;
-			session.lastDrawnActualTimestampUs = null;
 			session.visible = false;
 			provider.dispose();
-			frameCache.clear();
+			rendererRef.current?.clearCache();
 		};
 		const registration = activeMediaAssetCleanupScope?.registerCleanup(dispose);
 
@@ -193,6 +202,7 @@ export function useScrubPreview({
 		};
 	}, [
 		activeMediaAssetCleanupScope,
+		getRenderer,
 		primaryVideoTrack?.height,
 		primaryVideoTrack?.width,
 		source,
@@ -202,8 +212,8 @@ export function useScrubPreview({
 		const session = sessionRef.current;
 		if (session?.target !== target) return;
 		session.target = null;
-		session.lastDrawnActualTimestampUs = null;
 		session.visible = false;
+		rendererRef.current?.resetPresented();
 		setVisible(false);
 	}, []);
 
@@ -212,28 +222,22 @@ export function useScrubPreview({
 			const session = sessionRef.current;
 			if (!session) return;
 
-			const cached = session.frameCache.get(timestampUs);
-			if (cached) {
-				session.localTargetSeq -= 1;
-				session.target = {
-					awaitingNativeSeek: false,
-					requestId: session.localTargetSeq,
-					timestampUs,
-				};
-				if (
-					session.visible &&
-					session.lastDrawnActualTimestampUs === cached.actualTimestampUs
-				) {
-					return;
-				}
-				if (drawScrubFrame(canvasRef.current, cached.image)) {
-					session.lastDrawnActualTimestampUs = cached.actualTimestampUs;
+			const renderer = rendererRef.current;
+			if (renderer) {
+				const matchedTimestampUs = renderer.drawCached(timestampUs);
+				if (matchedTimestampUs !== null) {
+					session.localTargetSeq -= 1;
+					session.target = {
+						awaitingNativeSeek: false,
+						requestId: session.localTargetSeq,
+						timestampUs,
+					};
 					if (!session.visible) {
 						session.visible = true;
 						setVisible(true);
 					}
+					return;
 				}
-				return;
 			}
 
 			const requestId = session.provider.requestFrame(timestampUs, options);
@@ -277,164 +281,6 @@ export function useScrubPreview({
 	};
 }
 
-type MainScrubFrameCache = {
-	clear: () => void;
-	get: (requestTimestampUs: MediaTimeUs) => MainScrubFrameMatch | null;
-	set: (
-		requestTimestampUs: MediaTimeUs,
-		actualTimestampUs: MediaTimeUs,
-		durationUs: MediaTimeUs,
-		image: ScrubFrameImage,
-		owned: boolean,
-	) => boolean;
-};
-
-function createMainScrubFrameCache(
-	byteBudget = MAIN_FRAME_CACHE_BUDGET_BYTES,
-): MainScrubFrameCache {
-	const frames = new Map<MediaTimeUs, CachedMainFrame>();
-	const aliases = new Map<MediaTimeUs, MediaTimeUs>();
-	let retainedBytes = 0;
-
-	function releaseEntry(entry: CachedMainFrame) {
-		if (entry.owned) {
-			closeScrubFrameImage(entry.image);
-		}
-	}
-
-	function deleteFrame(actualTimestampUs: MediaTimeUs) {
-		const existing = frames.get(actualTimestampUs);
-		if (!existing) return;
-		frames.delete(actualTimestampUs);
-		retainedBytes -= existing.byteSize;
-		releaseEntry(existing);
-	}
-
-	function touchFrame(
-		actualTimestampUs: MediaTimeUs,
-		entry: CachedMainFrame,
-	): MainScrubFrameMatch | null {
-		if (
-			sourceDimension(entry.image, "width") <= 0 ||
-			sourceDimension(entry.image, "height") <= 0
-		) {
-			deleteFrame(actualTimestampUs);
-			return null;
-		}
-		frames.delete(actualTimestampUs);
-		frames.set(actualTimestampUs, entry);
-		return { actualTimestampUs, image: entry.image };
-	}
-
-	return {
-		clear() {
-			for (const entry of frames.values()) {
-				releaseEntry(entry);
-			}
-			frames.clear();
-			aliases.clear();
-			retainedBytes = 0;
-		},
-		get(requestTimestampUs) {
-			const aliasedTimestampUs = aliases.get(requestTimestampUs);
-			if (aliasedTimestampUs !== undefined) {
-				const aliasedEntry = frames.get(aliasedTimestampUs);
-				if (aliasedEntry) {
-					const match = touchFrame(aliasedTimestampUs, aliasedEntry);
-					if (match) {
-						aliases.delete(requestTimestampUs);
-						aliases.set(requestTimestampUs, aliasedTimestampUs);
-						return match;
-					}
-				}
-				aliases.delete(requestTimestampUs);
-			}
-
-			const exactEntry = frames.get(requestTimestampUs);
-			if (exactEntry) {
-				return touchFrame(requestTimestampUs, exactEntry);
-			}
-
-			let matchedTimestampUs: MediaTimeUs | null = null;
-			let matchedEntry: CachedMainFrame | null = null;
-			for (const [entryTimestampUs, entry] of frames) {
-				if (
-					entry.durationUs > 0 &&
-					entryTimestampUs <= requestTimestampUs &&
-					requestTimestampUs < entryTimestampUs + entry.durationUs &&
-					(matchedTimestampUs === null || entryTimestampUs > matchedTimestampUs)
-				) {
-					matchedTimestampUs = entryTimestampUs;
-					matchedEntry = entry;
-				}
-			}
-			if (matchedTimestampUs === null || !matchedEntry) {
-				return null;
-			}
-			return touchFrame(matchedTimestampUs, matchedEntry);
-		},
-		set(requestTimestampUs, actualTimestampUs, durationUs, image, owned) {
-			const width = sourceDimension(image, "width");
-			const height = sourceDimension(image, "height");
-			const byteSize = width * height * 4;
-			if (width <= 0 || height <= 0 || byteSize > byteBudget) {
-				return false;
-			}
-
-			const safeDurationUs =
-				typeof durationUs === "number" &&
-				Number.isFinite(durationUs) &&
-				durationUs > 0
-					? Math.round(durationUs)
-					: 0;
-
-			const existing = frames.get(actualTimestampUs);
-			if (existing) {
-				if (existing.image === image) {
-					if (safeDurationUs > 0 && existing.durationUs === 0) {
-						existing.durationUs = safeDurationUs;
-					}
-					frames.delete(actualTimestampUs);
-					frames.set(actualTimestampUs, existing);
-				} else {
-					deleteFrame(actualTimestampUs);
-					frames.set(actualTimestampUs, {
-						byteSize,
-						durationUs: safeDurationUs,
-						image,
-						owned,
-					});
-					retainedBytes += byteSize;
-				}
-			} else {
-				frames.set(actualTimestampUs, {
-					byteSize,
-					durationUs: safeDurationUs,
-					image,
-					owned,
-				});
-				retainedBytes += byteSize;
-			}
-
-			aliases.delete(requestTimestampUs);
-			aliases.set(requestTimestampUs, actualTimestampUs);
-			while (aliases.size > MAX_SCRUB_FRAME_ALIASES) {
-				const oldestAlias = aliases.keys().next().value;
-				if (oldestAlias === undefined) break;
-				aliases.delete(oldestAlias);
-			}
-
-			while (retainedBytes > byteBudget) {
-				const oldestKey = frames.keys().next().value;
-				if (oldestKey === undefined) break;
-				deleteFrame(oldestKey);
-			}
-
-			return true;
-		},
-	};
-}
-
 function measureMaxOutputDimensionPx(
 	canvas: HTMLCanvasElement | null,
 ): number | undefined {
@@ -461,46 +307,4 @@ function measureMaxOutputDimensionPx(
 		MAX_SCRUB_OUTPUT_DIMENSION_PX,
 		Math.max(MIN_SCRUB_OUTPUT_DIMENSION_PX, bucketed),
 	);
-}
-
-function drawScrubFrame(
-	target: HTMLCanvasElement | null,
-	source: ScrubFrameImage,
-) {
-	if (!target) {
-		return false;
-	}
-
-	const width = sourceDimension(source, "width");
-	const height = sourceDimension(source, "height");
-	if (width <= 0 || height <= 0) {
-		return false;
-	}
-
-	if (target.width !== width) {
-		target.width = width;
-	}
-	if (target.height !== height) {
-		target.height = height;
-	}
-
-	const context = target.getContext("2d");
-	if (!context) {
-		return false;
-	}
-
-	context.clearRect(0, 0, width, height);
-	context.drawImage(source, 0, 0, width, height);
-	return true;
-}
-
-function sourceDimension(
-	source: ScrubFrameImage,
-	dimension: "height" | "width",
-) {
-	if (isImageBitmap(source)) {
-		return Math.max(0, Math.floor(source[dimension]));
-	}
-	const value = source[dimension];
-	return typeof value === "number" ? Math.max(0, Math.floor(value)) : 0;
 }
