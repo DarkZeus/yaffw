@@ -607,6 +607,90 @@ describe("useNativePreviewTransport", () => {
 			expect(frameCallbacks).toHaveLength(loop ? 1 : 0);
 		},
 	);
+
+	it("applies smooth PLL rate correction for non-MSE followers and restores nominal rate on pause", async () => {
+		const { frameCallbacks } = stubPreviewAnimationFrames();
+		const engine = createPreviewAudioEngineSpy({
+			currentTimeSeconds: 0,
+			setTimeUpdatesCurrentTime: true,
+		});
+		render(<NativePreviewTransportProbe previewAudioEngine={engine} />);
+		const video = screen.getByLabelText("Preview video") as HTMLVideoElement;
+
+		fireEvent.click(screen.getByText("Toggle playback"));
+		await waitFor(() => expect(readState()).toContain("playing:true"));
+
+		// Video lags audio by 80 ms on a non-MSE direct file (canResyncTo undefined).
+		video.currentTime = 2;
+		engine.setCurrentTimeSeconds(2.08);
+		runNextPreviewFrame(frameCallbacks, 500);
+		expect(video.playbackRate).toBeCloseTo(1.04, 3);
+		expect(video.currentTime).toBe(2);
+
+		// Once drift enters the 25 ms deadband, rate snaps back to exact 1.0.
+		video.currentTime = 2.07;
+		runNextPreviewFrame(frameCallbacks, 550);
+		expect(video.playbackRate).toBe(1);
+
+		// Pausing during rate correction restores exact nominal playbackRate.
+		video.currentTime = 3;
+		engine.setCurrentTimeSeconds(3.1);
+		runNextPreviewFrame(frameCallbacks, 600);
+		expect(video.playbackRate).toBeGreaterThan(1);
+		fireEvent.click(screen.getByText("Toggle playback"));
+		expect(video.playbackRate).toBe(1);
+	});
+
+	it("holds audio during waiting stalls on non-MSE followers and resumes on playing", async () => {
+		const engine = createPreviewAudioEngineSpy({
+			currentTimeSeconds: 0,
+			setTimeUpdatesCurrentTime: true,
+		});
+		render(<NativePreviewTransportProbe previewAudioEngine={engine} />);
+		const video = screen.getByLabelText("Preview video") as HTMLVideoElement;
+
+		fireEvent.click(screen.getByText("Toggle playback"));
+		await waitFor(() => expect(readState()).toContain("playing:true"));
+
+		video.currentTime = 4.2;
+		fireEvent.waiting(video);
+		expect(engine.getPlaybackState()).toBe("paused");
+		expect(readState()).toContain("playhead:4200000");
+
+		video.currentTime = 4.25;
+		fireEvent.playing(video);
+		await waitFor(() => expect(engine.getPlaybackState()).toBe("playing"));
+		expect(engine.getCurrentTime()).toBe(4.25);
+	});
+
+	it("wraps Selection loops via audio controller notifications even when rAF is suspended", async () => {
+		stubPreviewAnimationFrames();
+		const engine = createPreviewAudioEngineSpy({
+			currentTimeSeconds: 0,
+			setTimeUpdatesCurrentTime: true,
+		});
+		render(
+			<NativePreviewTransportProbe
+				previewAudioEngine={engine}
+				selection={{ startUs: 2_000_000, endUs: 6_000_000 }}
+			/>,
+		);
+		fireEvent.click(screen.getByText("Toggle loop"));
+		fireEvent.click(screen.getByText("Toggle playback"));
+		await waitFor(() => expect(readState()).toContain("playing:true"));
+
+		// Enter selection and hit selection end while rAF is not ticking (background tab).
+		act(() => {
+			engine.setCurrentTimeSeconds(3);
+			engine.setPlaybackState("playing");
+		});
+		act(() => {
+			engine.setCurrentTimeSeconds(6);
+			engine.setPlaybackState("playing");
+		});
+		expect(engine.setTime).toHaveBeenLastCalledWith(2);
+		expect(readState()).toContain("playhead:2000000");
+	});
 });
 
 function NativePreviewTransportProbe({
@@ -690,7 +774,12 @@ function NativePreviewTransportProbe({
 			<button onClick={() => void transport.recoverAudio()} type="button">
 				Recover audio
 			</button>
-			<button onClick={() => transport.seekByUs(10_000_000)} type="button">
+			<button
+				onClick={() =>
+					transport.seekToUs(transport.getPlayheadUs() + 10_000_000)
+				}
+				type="button"
+			>
 				Seek forward
 			</button>
 			<button onClick={() => transport.seekToUs(seekTargetUs)} type="button">
@@ -708,7 +797,12 @@ function NativePreviewTransportProbe({
 			>
 				Preview scrub ahead
 			</button>
-			<button onClick={() => transport.stepFrame(1)} type="button">
+			<button
+				onClick={() =>
+					transport.seekToUs(transport.getPlayheadUs() + frameDurationUs)
+				}
+				type="button"
+			>
 				Step forward
 			</button>
 			<button

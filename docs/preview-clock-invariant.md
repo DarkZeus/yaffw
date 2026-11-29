@@ -36,8 +36,11 @@ and preview video synchronization.
 In audio-master mode, native video is a muted visual follower. Native video is
 commanded to the audio clock and receives the same playback speed, but its own
 play, pause, seeked, timeupdate, and ended events do not redefine authoritative
-preview state. Small follower drift can be tolerated during playback; large
-drift is corrected by moving the visual follower to the audio clock.
+preview state. A unified proportional PLL rate controller keeps both MSE and
+direct-file video followers within ±25 ms of the audio clock without decoder
+flushes, falling back to cooldown-guarded hard seeks only beyond the drift
+ceiling. Video `waiting` stalls pause audio and hold the playhead until decoding
+resumes.
 
 When no audio preview transport is available, such as video-only media or an
 explicit degraded fallback, native video is the preview clock authority. The
@@ -49,29 +52,29 @@ free-run in that state.
 
 ## Waveform and audio monitoring
 
-Visible WaveSurfer waveform rendering is selection context. It can render
-waveform lanes, mirrored Selection affordances, the time ruler, and the visible
-Playhead, but it is not the preview audio transport and does not own preview
-time.
+Visible canvas waveform rendering is selection context. It renders waveform
+lanes, mirrored Selection affordances, the time ruler, and the visible Playhead,
+but it is not the preview audio transport and does not own preview time.
 
 Preview audio monitoring is a separate adapter concern. It prepares
 source-derived Preview audio resources, creates the Preview audio engine, and
 applies preview volume, preview mute, preview-only solo, Track volume, channel
 handling, and include/exclude decisions to what the user hears. Those preview
 resources are bounded, timestamp-aligned PCM windows. One asset-owned provider
-retains the input; the engine retains only a two-second horizon, replenishing
-below 1.5 seconds at a 50 ms cadence and scheduling chunks no longer than 200 ms
-against one context/media epoch. Every track must provide playable PCM, known
-silence, or explicit failure before initial playback.
+retains the input; the engine retains a rate-scaled lookahead horizon (2 s base,
+up to 6 s at higher playback speeds), replenishing at a 50 ms cadence and
+scheduling chunks no longer than 200 ms against one context/media epoch. Every
+track must provide playable PCM, known silence, or explicit failure before
+initial playback.
 
-Pause stops sources and pulls while retaining the current bounded window.
-Seek, rate changes, and routing rebuilds invalidate prior generations. During
-re-priming, the established audio clock remains authoritative and holds its
-media time until playback resumes. Retry reopens only the failed track while
-healthy track generations remain reusable. Selection-loop sources are clipped
-at the exact Selection end before the transport seeks to the start. The
-accepted loop-wrap control budget is 100 ms, separate from continuous-playback
-underrun measurement.
+Pause stops sources and pulls while retaining the current bounded window. Speed
+changes, channel-mode routing rebuilds, and seeks within the retained window
+update or reschedule in place without tearing down decoders; out-of-window seeks
+invalidate prior generations. During re-priming, the established audio clock
+remains authoritative and holds its media time until playback resumes. Retry
+reopens only the failed track while healthy track generations remain reusable.
+Selection-loop sources are clipped at the exact Selection end before the
+transport seeks to the start.
 
 AudioContext suspension/interruption retains audio-master authority while sources
 and pulls stop. Playback availability is separate from decoded-track readiness.
@@ -86,18 +89,6 @@ The active Media asset cleanup scope aborts preparation, destroys the engine,
 returns iterators, closes caller-owned samples, disposes the input, and drops
 all queued PCM references. See
 [production verification](./verification/production-preview-audio-window.md).
-
-## Output-time evaluation
-
-[#113's output-time candidate](./verification/preview-output-timing.md) separates
-presentation reads from rendering time, but remains disabled in production.
-The experimental mapper projects browser output timestamp pairs through the
-scheduler epoch for video/Playhead presentation. Rendering time still determines
-Selection entry, source clipping, wrap commands and media end. It does not add an
-output-drain phase or change export inputs. Invalid/unsupported output timestamps
-fall back to rendering time; seek, pause/recovery, buffering and rate changes
-invalidate presentation history with the scheduler epoch. See the evaluation for
-boundary semantics, measurement limitations and the gate required for enablement.
 
 ## Export boundary
 

@@ -108,6 +108,8 @@ export function usePreviewVideoSource({
 		if (!canUseMse) {
 			startNative();
 		} else {
+			// Clear any previous revoked/closed URL while probing the container header.
+			setPreview((current) => (current.url ? { url: "" } : current));
 			void isMp4Blob(file).then((isMp4) => {
 				if (disposed) return;
 				if (!isMp4) {

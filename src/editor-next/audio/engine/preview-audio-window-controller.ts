@@ -12,7 +12,9 @@ import {
 } from "./preview-audio-context-lifecycle";
 import {
 	PREVIEW_AUDIO_WINDOW_HORIZON_SECONDS,
+	PREVIEW_AUDIO_WINDOW_LOW_WATER_SECONDS,
 	PREVIEW_AUDIO_WINDOW_PULL_INTERVAL_MS,
+	effectivePreviewAudioLookahead,
 } from "./preview-audio-window-policy";
 import type { ScheduledWindowEngine } from "./scheduled-window-engine";
 
@@ -34,6 +36,7 @@ export function createPreviewAudioWindowController(
 	engine: ScheduledWindowEngine,
 	initialPlaybackRate = 1,
 	audioContext: PreviewAudioContextLifecycleSource = {},
+	onGainSettle?: () => void,
 ) {
 	let destroyed = false;
 	let version = 0;
@@ -137,7 +140,7 @@ export function createPreviewAudioWindowController(
 			pending = readiness;
 			await pending;
 		} while (pending !== readiness && playbackIntent === intent);
-		if (playbackIntent === intent && active) await resume(active);
+		if (playbackIntent === intent && active) resume(active);
 	}
 
 	function pause() {
@@ -145,6 +148,7 @@ export function createPreviewAudioWindowController(
 		contextLifecycle.cancelResume();
 		stopTimer();
 		engine.pause();
+		onGainSettle?.();
 		if (playbackState !== "closed") setPlaybackState("paused");
 	}
 
@@ -184,13 +188,30 @@ export function createPreviewAudioWindowController(
 			(state) => owned.trackId || !retries.has(state.trackId),
 		);
 		const generationId = engine.getGenerationId();
-		if (
-			generationId === null ||
-			!engine.applyTrackStates({ generationId, tracks: filtered })
-		)
-			return;
+		if (generationId === null) return;
+		const wasPriming = owned.phase === "priming";
+		const previousStatus = engine.getStatus();
+		let readinessChanged = wasPriming;
+		if (!readinessChanged) {
+			for (const state of filtered) {
+				const previous = engine.getTrackReadiness(state.trackId);
+				if (
+					!previous ||
+					previous.kind !== state.kind ||
+					(previous.kind === "failure" &&
+						state.kind === "failure" &&
+						previous.reason !== state.reason)
+				) {
+					readinessChanged = true;
+					break;
+				}
+			}
+		}
+		if (!engine.applyTrackStates({ generationId, tracks: filtered })) return;
 		owned.phase = "established";
-		notify();
+		if (readinessChanged || engine.getStatus() !== previousStatus) {
+			notify();
+		}
 	}
 	function pull(
 		owned: OwnedGeneration,
@@ -199,10 +220,12 @@ export function createPreviewAudioWindowController(
 		if (!current(owned) || owned.pendingPull || through <= owned.throughSeconds)
 			return;
 		// A recovering decoder can lag behind the playhead. Bound each pull as it catches up.
-		const end = Math.min(
-			through,
-			owned.throughSeconds + PREVIEW_AUDIO_WINDOW_HORIZON_SECONDS,
-		);
+		const maxPullSpan = effectivePreviewAudioLookahead(
+			PREVIEW_AUDIO_WINDOW_HORIZON_SECONDS,
+			PREVIEW_AUDIO_WINDOW_LOW_WATER_SECONDS,
+			playbackRate,
+		).horizonSeconds;
+		const end = Math.min(through, owned.throughSeconds + maxPullSpan);
 		owned.throughSeconds = end;
 		const pending = readWindow(owned, end).finally(() => {
 			owned.pendingPull = null;
@@ -248,6 +271,11 @@ export function createPreviewAudioWindowController(
 	function tick() {
 		if (destroyed || !engine.isPlaying()) return;
 		const next = engine.tick();
+		if (next.reachedEnd) {
+			// Notify listeners so background tabs still wrap loops or stop at media end
+			// even while requestAnimationFrame is suspended.
+			notify();
+		}
 		if (!next.needsLookahead || !active) return;
 		// Each generation owns its own in-flight pull, including track retries.
 		void pull(active, next.throughSeconds);
@@ -259,12 +287,14 @@ export function createPreviewAudioWindowController(
 	}
 	function prime(owned: OwnedGeneration, startSeconds: number) {
 		if (startSeconds < provider.durationSeconds) {
+			const { horizonSeconds } = effectivePreviewAudioLookahead(
+				PREVIEW_AUDIO_WINDOW_HORIZON_SECONDS,
+				PREVIEW_AUDIO_WINDOW_LOW_WATER_SECONDS,
+				playbackRate,
+			);
 			return pull(
 				owned,
-				Math.min(
-					provider.durationSeconds,
-					startSeconds + PREVIEW_AUDIO_WINDOW_HORIZON_SECONDS,
-				),
+				Math.min(provider.durationSeconds, startSeconds + horizonSeconds),
 			);
 		}
 		publish(
@@ -277,7 +307,7 @@ export function createPreviewAudioWindowController(
 			})),
 		);
 	}
-	async function resume(owned: OwnedGeneration) {
+	function resume(owned: OwnedGeneration) {
 		const intent = playbackIntent;
 		if (
 			!intent ||
@@ -287,7 +317,7 @@ export function createPreviewAudioWindowController(
 		)
 			return;
 		try {
-			await engine.play();
+			engine.play();
 		} catch (error) {
 			if (playbackIntent === intent && current(owned)) throw error;
 			return;
@@ -312,12 +342,14 @@ export function createPreviewAudioWindowController(
 				Number.isFinite(timeSeconds) ? timeSeconds : 0,
 			),
 		);
-		if (interruptedTimeSeconds !== null) {
+		if (interruptedTimeSeconds !== null && playbackIntent !== null) {
 			interruptedTimeSeconds = startSeconds;
 			notify();
 			return Promise.resolve();
 		}
+		interruptedTimeSeconds = null;
 		engine.pause();
+		onGainSettle?.();
 		invalidate();
 		const owned = open(startSeconds);
 		active = owned;
@@ -325,9 +357,13 @@ export function createPreviewAudioWindowController(
 		const pending = Promise.resolve().then(async () => {
 			if (!current(owned)) return;
 			await prime(owned, startSeconds);
+			if (!current(owned)) return;
 			const status = engine.getStatus();
-			if (current(owned) && (status === "ready" || status === "degraded"))
-				await resume(owned);
+			if (status === "ready" || status === "degraded") {
+				resume(owned);
+			} else if (status === "failed" && playbackIntent) {
+				pause();
+			}
 		});
 		const retired = new Promise<void>((resolve) => {
 			owned.abort.signal.addEventListener("abort", () => resolve(), {
@@ -381,16 +417,31 @@ export function createPreviewAudioWindowController(
 		},
 		setTime(timeSeconds: number) {
 			if (playbackState === "closed") return Promise.resolve();
-			// The transport synchronizes its playhead before Play. A paused window at
-			// that exact position already owns everything necessary for exact resume.
+			const target = Math.max(
+				0,
+				Math.min(
+					provider.durationSeconds,
+					Number.isFinite(timeSeconds) ? timeSeconds : 0,
+				),
+			);
+			if (interruptedTimeSeconds !== null && playbackIntent !== null) {
+				interruptedTimeSeconds = target;
+				notify();
+				return Promise.resolve();
+			}
+			// Reuse the already-retained PCM window when the target is covered
+			// (exact resume, frame steps, small nudges, or video-stall recovery).
 			if (
+				interruptedTimeSeconds === null &&
 				active &&
-				!engine.isPlaying() &&
-				Math.round(timeSeconds * 1_000_000) ===
-					Math.round(engine.getCurrentTime() * 1_000_000)
-			)
+				active.phase === "established" &&
+				engine.seekInWindow(target)
+			) {
+				onGainSettle?.();
+				if (engine.isPlaying()) tick();
 				return readiness;
-			return prepare(timeSeconds);
+			}
+			return prepare(target);
 		},
 		setPlaybackRate(rate: number) {
 			if (playbackState === "closed") return Promise.resolve();
@@ -400,14 +451,28 @@ export function createPreviewAudioWindowController(
 					: 1;
 			if (normalized === playbackRate) return readiness;
 			playbackRate = normalized;
-			engine.pause();
+			onGainSettle?.();
+			// Update rate in-place on the retained PCM window instead of tearing
+			// down decoders and pausing video into a buffering cycle.
 			engine.setPlaybackRate(normalized);
-			return prepare(getCurrentTime());
+			if (engine.isPlaying()) tick();
+			return readiness;
 		},
 		rebuildRouting() {
-			return playbackState === "closed"
-				? Promise.resolve()
-				: prepare(getCurrentTime());
+			if (playbackState === "closed") return Promise.resolve();
+			onGainSettle?.();
+			if (
+				interruptedTimeSeconds === null &&
+				active &&
+				active.phase === "established"
+			) {
+				engine.reschedule();
+				return readiness;
+			}
+			if (interruptedTimeSeconds !== null && playbackIntent !== null) {
+				return Promise.resolve();
+			}
+			return prepare(getCurrentTime());
 		},
 		async retryTrack(trackId: string) {
 			if (
@@ -419,7 +484,7 @@ export function createPreviewAudioWindowController(
 			const previous = retries.get(trackId);
 			if (previous?.phase === "priming") return;
 			if (previous) cancel(previous);
-			const start = engine.getCurrentTime();
+			const start = getCurrentTime();
 			const owned = open(start, trackId);
 			retries.set(trackId, owned);
 			notify();

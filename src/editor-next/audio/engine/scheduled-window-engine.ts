@@ -3,6 +3,7 @@ import type {
 	MediaWindowTrackState,
 } from "./media-window-provider";
 import type { PreviewAudioContextLifecycleSource } from "./preview-audio-context-lifecycle";
+import { effectivePreviewAudioLookahead } from "./preview-audio-window-policy";
 
 export type ScheduledWindowAudioNodeLike = {
 	connect: (destination: ScheduledWindowAudioNodeLike) => unknown;
@@ -39,6 +40,7 @@ export type ScheduledWindowTrackReadiness =
 
 export type ScheduledWindowTickResult = {
 	needsLookahead: boolean;
+	reachedEnd: boolean;
 	throughSeconds: number;
 };
 
@@ -60,7 +62,9 @@ export type ScheduledWindowEngine = {
 	) => ScheduledWindowTrackReadiness | undefined;
 	isPlaying: () => boolean;
 	pause: () => void;
-	play: () => Promise<void>;
+	play: () => void;
+	reschedule: () => void;
+	seekInWindow: (timeSeconds: number) => boolean;
 	setPlaybackEnd: (endSeconds: number | null) => void;
 	setPlaybackRate: (playbackRate: number) => void;
 	tick: () => ScheduledWindowTickResult;
@@ -100,6 +104,7 @@ type TrackRuntime = {
 const MIN_PLAYBACK_RATE = 0.25;
 const MAX_PLAYBACK_RATE = 4;
 const TIME_EPSILON_SECONDS = 1e-6;
+const MIN_IN_WINDOW_REMAINING_SECONDS = 0.25;
 
 export function createScheduledWindowEngine({
 	createAudioContext = createDefaultAudioContext,
@@ -125,6 +130,7 @@ export function createScheduledWindowEngine({
 	let currentTimeSeconds = 0;
 	let destroyed = false;
 	let generationId: number | null = null;
+	let retainedFloorSeconds = 0;
 	let playbackRate = 1;
 	let playbackEndSeconds: number | null = null;
 	let playbackStartContextTimeSeconds = audioContext.currentTime;
@@ -305,6 +311,7 @@ export function createScheduledWindowEngine({
 		clearRetainedChunks();
 		generationId = nextGenerationId;
 		currentTimeSeconds = clamp(startSeconds, 0, durationSeconds);
+		retainedFloorSeconds = currentTimeSeconds;
 		playbackStartContextTimeSeconds = audioContext.currentTime;
 		playbackStartMediaTimeSeconds = currentTimeSeconds;
 		for (const track of tracks.values()) {
@@ -412,6 +419,7 @@ export function createScheduledWindowEngine({
 		const mediaTimeSeconds = getCurrentTime();
 		const effectivePlaybackEndSeconds = playbackEndSeconds ?? durationSeconds;
 		currentTimeSeconds = mediaTimeSeconds;
+		retainedFloorSeconds = Math.max(retainedFloorSeconds, mediaTimeSeconds);
 		let activeTrackCount = 0;
 		let minimumCoverageSeconds = durationSeconds;
 		for (const track of tracks.values()) {
@@ -429,19 +437,83 @@ export function createScheduledWindowEngine({
 			}
 		}
 
+		const lookahead = effectivePreviewAudioLookahead(
+			horizonSeconds,
+			lowWaterSeconds,
+			playbackRate,
+		);
 		const needsLookahead =
 			activeTrackCount > 0 &&
 			playing &&
 			minimumCoverageSeconds < effectivePlaybackEndSeconds &&
-			minimumCoverageSeconds - mediaTimeSeconds <= lowWaterSeconds;
+			minimumCoverageSeconds - mediaTimeSeconds <= lookahead.lowWaterSeconds;
+		const reachedEnd =
+			playing &&
+			mediaTimeSeconds >= effectivePlaybackEndSeconds - TIME_EPSILON_SECONDS;
 
 		return {
 			needsLookahead,
+			reachedEnd,
 			throughSeconds: Math.min(
 				effectivePlaybackEndSeconds,
-				mediaTimeSeconds + horizonSeconds,
+				mediaTimeSeconds + lookahead.horizonSeconds,
 			),
 		};
+	}
+
+	function reschedule() {
+		if (destroyed || !playing) {
+			return;
+		}
+		syncCurrentTime();
+		stopScheduledSources();
+		playbackStartContextTimeSeconds = audioContext.currentTime;
+		playbackStartMediaTimeSeconds = currentTimeSeconds;
+		scheduleRetainedChunks();
+	}
+
+	function seekInWindow(timeSeconds: number): boolean {
+		if (destroyed || generationId === null) {
+			return false;
+		}
+		const status = getStatus();
+		if (status !== "ready" && status !== "degraded") {
+			return false;
+		}
+		const target = clamp(timeSeconds, 0, durationSeconds);
+		if (target < retainedFloorSeconds - TIME_EPSILON_SECONDS) {
+			return false;
+		}
+		let activeTrackCount = 0;
+		let minimumCoverageSeconds = durationSeconds;
+		for (const track of tracks.values()) {
+			if (track.readiness.kind !== "failure") {
+				activeTrackCount += 1;
+				if (track.coverageEndSeconds < minimumCoverageSeconds) {
+					minimumCoverageSeconds = track.coverageEndSeconds;
+				}
+			}
+		}
+		if (activeTrackCount === 0) {
+			return false;
+		}
+		const remainingCoverage = minimumCoverageSeconds - target;
+		if (
+			minimumCoverageSeconds < durationSeconds - TIME_EPSILON_SECONDS &&
+			remainingCoverage < MIN_IN_WINDOW_REMAINING_SECONDS
+		) {
+			return false;
+		}
+		if (playing) {
+			stopScheduledSources();
+		}
+		currentTimeSeconds = target;
+		playbackStartContextTimeSeconds = audioContext.currentTime;
+		playbackStartMediaTimeSeconds = target;
+		if (playing) {
+			scheduleRetainedChunks();
+		}
+		return true;
 	}
 
 	return {
@@ -472,7 +544,7 @@ export function createScheduledWindowEngine({
 			playing = false;
 			stopScheduledSources();
 		},
-		async play() {
+		play() {
 			if (destroyed || playing || audioContext.state === "closed") {
 				return;
 			}
@@ -496,6 +568,8 @@ export function createScheduledWindowEngine({
 			playbackStartMediaTimeSeconds = currentTimeSeconds;
 			scheduleRetainedChunks();
 		},
+		reschedule,
+		seekInWindow,
 		setPlaybackEnd(endSeconds: number | null) {
 			if (destroyed || endSeconds === playbackEndSeconds) {
 				return;

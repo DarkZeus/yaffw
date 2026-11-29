@@ -9,9 +9,13 @@ import MseFragmentWorker from "./mse-fragment.worker.js?worker";
 const MIB = 1024 * 1024;
 // Keep the accounted video payload below Chromium's default SourceBuffer quota.
 const VIDEO_BUFFER_BYTES = 148 * MIB;
+// Retain past GOPs in the SourceBuffer for instant loop wraps and short rewinds
+// until approaching the quota budget.
+const EVICTION_HIGH_WATER_RATIO = 0.75;
 const APPEND_BYTES = 8 * MIB;
 const MIN_APPEND_BYTES = MIB;
 const LOOKAHEAD_SECONDS = 3.5;
+const MAX_LOOKAHEAD_SECONDS = 10;
 const RESYNC_BUFFER_SECONDS = 0.25;
 
 type Fragment = { start: number; bytes: number };
@@ -47,18 +51,35 @@ export function createMsePreview({
 		resolve: (result: WorkerResult) => void;
 		reject: (error: Error) => void;
 	} | null = null;
+	let workerError: Error | null = null;
+	const fragmentWaiters = new Set<() => void>();
+	function notifyFragmentWaiters() {
+		if (fragmentWaiters.size === 0) return;
+		for (const wake of fragmentWaiters) {
+			fragmentWaiters.delete(wake);
+			wake();
+		}
+	}
 	worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
 		const pending = pendingRequest;
 		pendingRequest = null;
 		if ("error" in data) pending?.reject(new Error(data.error));
 		else pending?.resolve(data.result);
 	};
-	worker.onerror = (event) => pendingRequest?.reject(new Error(event.message));
+	worker.onerror = (event) => {
+		const error = new Error(event.message || "MSE fragment worker failed.");
+		workerError = error;
+		const pending = pendingRequest;
+		pendingRequest = null;
+		pending?.reject(error);
+		notifyFragmentWaiters();
+	};
 
 	function request(
 		message: { type: "open" } | { type: "fragment"; index: number },
 	) {
 		signal.throwIfAborted();
+		if (workerError) return Promise.reject(workerError);
 		return new Promise<WorkerResult>((resolve, reject) => {
 			pendingRequest = { resolve, reject };
 			worker.postMessage(
@@ -72,6 +93,7 @@ export function createMsePreview({
 		controller.abort();
 		pendingRequest?.reject(new Error("Preview closed."));
 		pendingRequest = null;
+		notifyFragmentWaiters();
 		worker.terminate();
 		URL.revokeObjectURL(url);
 	}
@@ -90,7 +112,20 @@ export function createMsePreview({
 
 	async function waitForFragment(time: number, ownsPlayback: () => boolean) {
 		while (!signal.aborted && ownsPlayback() && !isFragmentReady?.(time)) {
-			await waitForPlayback();
+			await new Promise<void>((resolve) => {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const done = () => {
+					if (timer !== undefined) {
+						clearTimeout(timer);
+						timer = undefined;
+					}
+					fragmentWaiters.delete(done);
+					resolve();
+				};
+				fragmentWaiters.add(done);
+				// Backup wake in case ownsPlayback() flips externally without an MSE event.
+				timer = setTimeout(done, 50);
+			});
 		}
 	}
 
@@ -336,13 +371,23 @@ export function createMsePreview({
 				await reset(video.currentTime);
 				continue;
 			}
-			await evict();
+			if (appendedVideoBytes >= videoBudget * EVICTION_HIGH_WATER_RATIO) {
+				await evict();
+			}
+			const lookaheadSeconds = Math.min(
+				MAX_LOOKAHEAD_SECONDS,
+				LOOKAHEAD_SECONDS *
+					Math.max(
+						1,
+						Number.isFinite(video.playbackRate) ? video.playbackRate : 1,
+					),
+			);
 			if (nextIndex === fragments.length) {
 				if (mediaSource.readyState === "open") mediaSource.endOfStream();
 				await waitForWake(video.paused);
 				continue;
 			}
-			if (loadedEnd > video.currentTime + LOOKAHEAD_SECONDS) {
+			if (loadedEnd > video.currentTime + lookaheadSeconds) {
 				await waitForWake(video.paused);
 				continue;
 			}
@@ -359,7 +404,7 @@ export function createMsePreview({
 			const following = nextIndex + 1;
 			if (
 				following < fragments.length &&
-				fragmentEnd(nextIndex) <= video.currentTime + LOOKAHEAD_SECONDS
+				fragmentEnd(nextIndex) <= video.currentTime + lookaheadSeconds
 			) {
 				prepared = prepareFragment(following);
 			}
@@ -369,6 +414,7 @@ export function createMsePreview({
 			if (desiredSeek !== null) continue;
 			loadedEnd = fragmentEnd(nextIndex++);
 			firstFragmentAfterSeek = null;
+			notifyFragmentWaiters();
 			if (!ready) {
 				ready = true;
 				onReady?.();
@@ -429,8 +475,4 @@ function waitForMediaEvent(
 			finish(error);
 		}
 	});
-}
-
-function waitForPlayback() {
-	return new Promise<void>((resolve) => setTimeout(resolve, 25));
 }

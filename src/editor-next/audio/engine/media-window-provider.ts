@@ -448,6 +448,7 @@ class TrackWindowCursor {
 	private cancelled = false;
 	private decodedThroughSeconds: number;
 	private failureReason: string | null;
+	private hasDecodedSamples = false;
 	private iterator: AsyncGenerator<AudioSample, void, unknown> | null = null;
 	private iteratorEnded = false;
 	private packetCursor: EncodedPacket | null = null;
@@ -552,6 +553,15 @@ class TrackWindowCursor {
 				occupiedRanges,
 			);
 			if (chunks.length === 0) {
+				if (this.iteratorEnded && this.hasDecodedSamples) {
+					this.packetTimeline.prune(endSeconds);
+					return {
+						endSeconds,
+						kind: "silence",
+						startSeconds,
+						trackId: this.descriptor.trackId,
+					};
+				}
 				this.failureReason =
 					"The audio track decoded no presentable samples for an encoded window.";
 				await this.releaseIterator();
@@ -725,6 +735,7 @@ class TrackWindowCursor {
 			);
 			const endSeconds = projectedStartSeconds + durationSeconds;
 
+			this.hasDecodedSamples = true;
 			this.pcmSegments.push({
 				channels,
 				endSeconds,

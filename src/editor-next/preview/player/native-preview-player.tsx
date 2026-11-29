@@ -18,7 +18,6 @@ import { canUsePreviewAudioEngine } from "../../audio/engine/preview-audio-engin
 import { usePreviewAudioMonitoring } from "../../audio/engine/preview-audio-monitoring-provider";
 import {
 	type PreviewAudioMonitoringSnapshot,
-	type PreviewAudioMonitoringStatus,
 	usePreviewAudioMonitoringLifecycle,
 } from "../../audio/engine/use-preview-audio-monitoring-lifecycle";
 import { usePreviewAudioResources } from "../../audio/engine/use-preview-audio-resources";
@@ -90,7 +89,6 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 		status: "idle",
 		engine: "unavailable",
 	});
-	const audioMonitoringStatusRef = useRef<PreviewAudioMonitoringStatus>("idle");
 	const getPlaybackRateRef = useRef<() => number>(() => 1);
 	const getPlayheadUsRef = useRef<() => MediaTimeUs>(() => 0);
 	const previewMeteringIsPlayingRef = useRef(false);
@@ -102,7 +100,7 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 	);
 	const previewMeteringSourceRef = useRef({
 		getIsPlaying: () => previewMeteringIsPlayingRef.current,
-		getMeteringStatus: () => audioMonitoringStatusRef.current,
+		getMeteringStatus: () => audioMonitoringRef.current.status,
 		readMeterSnapshot: (sampleSignal: boolean) =>
 			previewAudioEngineRef.current?.readMeterSnapshot(sampleSignal) ?? null,
 		retryTrack: (trackId: string) =>
@@ -135,14 +133,13 @@ export const NativePreviewPlayer = memo(function NativePreviewPlayer({
 				return;
 			}
 			audioMonitoringRef.current = snapshot;
-			audioMonitoringStatusRef.current = snapshot.status;
 			setAudioMonitoring(snapshot);
 			notifyPreviewMeteringListeners();
 		},
 		[notifyPreviewMeteringListeners],
 	);
+	audioMonitoringRef.current = audioMonitoring;
 	const audioMonitoringStatus = audioMonitoring.status;
-	audioMonitoringStatusRef.current = audioMonitoringStatus;
 
 	const audioPreviewTransportSupported = canUsePreviewAudioEngine(asset);
 	const previewAudioResources = usePreviewAudioResources({

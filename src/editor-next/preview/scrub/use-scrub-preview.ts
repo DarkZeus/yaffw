@@ -23,6 +23,7 @@ const MIN_SCRUB_OUTPUT_DIMENSION_PX = 640;
 const MAX_SCRUB_OUTPUT_DIMENSION_PX = 1280;
 const SCRUB_OUTPUT_DIMENSION_BUCKET_PX = 64;
 const MAX_SCRUB_DPR = 1.5;
+const SCRUB_SEEK_SETTLED_TOLERANCE_US = 2_000;
 
 type ScrubTarget = {
 	awaitingNativeSeek: boolean;
@@ -258,7 +259,9 @@ export function useScrubPreview({
 				target?.awaitingNativeSeek &&
 				!video.seeking &&
 				video.readyState >= video.HAVE_CURRENT_DATA &&
-				Math.round(video.currentTime * 1_000_000) === target.timestampUs
+				Math.abs(
+					Math.round(video.currentTime * 1_000_000) - target.timestampUs,
+				) <= SCRUB_SEEK_SETTLED_TOLERANCE_US
 			) {
 				retireTarget(target);
 			}

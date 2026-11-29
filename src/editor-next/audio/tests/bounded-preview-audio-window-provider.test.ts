@@ -201,6 +201,45 @@ describe("createMediaWindowProvider", () => {
 		await provider.dispose();
 	});
 
+	it("treats an EOF trailing packet sliver with no additional decoded samples as silence instead of track failure", async () => {
+		const sample = createAudioSample({
+			channels: [[1, 2]],
+			sampleRate: 10,
+			timestamp: 0,
+		});
+		const track = createTrack({
+			iterators: [createSampleIterator([sample])],
+			// Declared packet extends slightly past decoded sample end (0.2s vs 0.25s).
+			packets: [createPacket(0, 0.25)],
+		});
+		mediaMock.tracks = [track];
+		const provider = await createMediaWindowProvider({
+			durationSeconds: 0.25,
+			source: new Blob(["fixture"]),
+		});
+		const generation = provider.openGeneration({
+			signal: new AbortController().signal,
+			startSeconds: 0,
+		});
+
+		const first = await generation.pullThrough(0.2);
+		expect(first).toEqual([
+			expect.objectContaining({ kind: "playable", trackId: "audio-1" }),
+		]);
+
+		const tail = await generation.pullThrough(0.25);
+		expect(tail).toEqual([
+			{
+				endSeconds: 0.25,
+				kind: "silence",
+				startSeconds: 0.2,
+				trackId: "audio-1",
+			},
+		]);
+
+		await provider.dispose();
+	});
+
 	it("invalidates stale work and can retry only a selected failed track", async () => {
 		const stalePending = createPendingSampleIterator();
 		const successfulSample = createAudioSample({

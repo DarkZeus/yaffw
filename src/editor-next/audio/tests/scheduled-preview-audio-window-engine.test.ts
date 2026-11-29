@@ -27,7 +27,7 @@ describe("createScheduledWindowEngine", () => {
 		expect(engine.getTrackReadiness("silent")).toEqual({ kind: "silence" });
 		expect(engine.getTrackReadiness("failed")).toEqual({ kind: "preparing" });
 		expect(engine.getStatus()).toBe("preparing");
-		await expect(engine.play()).rejects.toThrow("still preparing");
+		expect(() => engine.play()).toThrow("still preparing");
 		engine.applyTrackStates({
 			generationId: 1,
 			tracks: [
@@ -45,7 +45,7 @@ describe("createScheduledWindowEngine", () => {
 			reason: "Decoder failed",
 		});
 		expect(engine.getStatus()).toBe("degraded");
-		await engine.play();
+		engine.play();
 		expect(context.createdSources).toHaveLength(1);
 		await engine.destroy();
 	});
@@ -65,7 +65,7 @@ describe("createScheduledWindowEngine", () => {
 			generationId: 1,
 			tracks: [playableTrack("audio-1", 4, 7, [chunk(4, 7)])],
 		});
-		await engine.play();
+		engine.play();
 		const firstSource = context.createdSources[0];
 
 		context.currentTime = 0.5;
@@ -75,7 +75,7 @@ describe("createScheduledWindowEngine", () => {
 		expect(firstSource?.buffer).toBeNull();
 
 		engine.setPlaybackRate(2);
-		await engine.play();
+		engine.play();
 		expect(context.createdSources[1]?.start).toHaveBeenCalledWith(0.5, 0.5);
 		expect(context.createdSources[1]?.playbackRate.value).toBe(2);
 
@@ -103,13 +103,14 @@ describe("createScheduledWindowEngine", () => {
 			generationId: 1,
 			tracks: [playableTrack("audio-1", 0, 1, [chunk(0, 1)])],
 		});
-		await engine.play();
+		engine.play();
 
 		context.currentTime = 0.4;
 		expect(engine.tick().needsLookahead).toBe(false);
 		context.currentTime = 0.8;
 		expect(engine.tick()).toEqual({
 			needsLookahead: true,
+			reachedEnd: false,
 			throughSeconds: 1.8,
 		});
 		context.createdSources[0]?.emitEnded();
@@ -119,6 +120,41 @@ describe("createScheduledWindowEngine", () => {
 		await engine.destroy();
 		await engine.destroy();
 		expect(context.close).toHaveBeenCalledOnce();
+	});
+
+	it("scales lookahead with playbackRate, seeks in-window, and reports reachedEnd", async () => {
+		const context = createAudioContextSpy();
+		const engine = createScheduledWindowEngine({
+			createAudioContext: () => context,
+			durationSeconds: 30,
+			horizonSeconds: 2,
+			lowWaterSeconds: 1.5,
+			trackDestination: () => context.destination,
+			trackIds: ["audio-1"],
+		});
+		engine.beginGeneration({ generationId: 1, startSeconds: 0 });
+		engine.applyTrackStates({
+			generationId: 1,
+			tracks: [playableTrack("audio-1", 0, 2, [chunk(0, 2)])],
+		});
+		engine.setPlaybackRate(2);
+		engine.play();
+
+		// At 2x, low-water scales to 3s and horizon scales to 4s media time.
+		expect(engine.tick()).toEqual({
+			needsLookahead: true,
+			reachedEnd: false,
+			throughSeconds: 4,
+		});
+		expect(engine.seekInWindow(1.2)).toBe(true);
+		expect(engine.getCurrentTime()).toBeCloseTo(1.2);
+		// Seeking outside the retained coverage returns false so caller re-primes.
+		expect(engine.seekInWindow(5)).toBe(false);
+
+		engine.setPlaybackEnd(1.5);
+		context.currentTime = 0.2; // 1.2 + 0.2 * 2 = 1.6 >= 1.5
+		expect(engine.tick().reachedEnd).toBe(true);
+		await engine.destroy();
 	});
 });
 

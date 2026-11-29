@@ -69,6 +69,7 @@ export async function createPreviewAudioEngine({
 		scheduler,
 		initialPlaybackRate,
 		audioContext,
+		() => graph.settleGains(),
 	);
 	let destroyed = false;
 	const unsubscribeGainLifecycle = controller.subscribe(() => {

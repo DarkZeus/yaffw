@@ -690,6 +690,73 @@ describe("bounded production Preview audio engine", () => {
 		expect(context.createdGains[2]?.connect).toHaveBeenCalledTimes(2);
 		expect(context.createdGains[3]?.connect).toHaveBeenCalledTimes(2);
 	});
+	it("applies speed changes, channel routing changes, and in-window seeks without reopening decoder generations", async () => {
+		const { engine, context, provider } = await setup();
+		await engine.play();
+		expect(provider.openGeneration).toHaveBeenCalledTimes(1);
+
+		const notifications = vi.fn();
+		engine.subscribe(notifications);
+
+		await engine.setPlaybackRate(2);
+		expect(engine.getPlaybackState()).toBe("playing");
+		expect(provider.openGeneration).toHaveBeenCalledTimes(1);
+		expect(context.createdSources.at(-1)?.playbackRate.value).toBe(2);
+
+		engine.setTrackChannelMode(0, "use-left-as-mono");
+		expect(engine.getPlaybackState()).toBe("playing");
+		expect(provider.openGeneration).toHaveBeenCalledTimes(1);
+
+		await engine.setTime(0.6);
+		expect(engine.getPlaybackState()).toBe("playing");
+		expect(engine.getCurrentTime()).toBeCloseTo(0.6);
+		expect(provider.openGeneration).toHaveBeenCalledTimes(1);
+		expect(notifications).not.toHaveBeenCalled();
+	});
+	it("exits buffering when all tracks fail during a mid-playback seek", async () => {
+		let shouldFail = false;
+		const provider = createProvider((options, end) =>
+			shouldFail
+				? Array.from(options.trackIds ?? ["audio-1", "audio-2"]).map(
+						(trackId) => ({
+							kind: "failure" as const,
+							reason: "Seek decode failed",
+							trackId,
+							startSeconds: options.startSeconds,
+							endSeconds: end,
+						}),
+					)
+				: states(
+						options.startSeconds,
+						end,
+						Array.from(options.trackIds ?? ["audio-1", "audio-2"]),
+					),
+		);
+		const { engine } = await setup(provider);
+		await engine.play();
+		shouldFail = true;
+		await engine.setTime(10);
+		expect(engine.getStatus()).toBe("failed");
+		expect(engine.getPlaybackState()).toBe("paused");
+	});
+	it("allows paused seek after interruption pause without staying deferred", async () => {
+		const context = createLifecycleContext();
+		const { engine, provider } = await setup(undefined, {
+			createAudioContext: () => context,
+		});
+		await engine.play();
+		context.currentTime = 0.5;
+		context.resume.mockReturnValue(new Promise(() => {}));
+		context.changeState("suspended");
+		engine.pause();
+		expect(engine.getPlaybackState()).toBe("paused");
+		const generationsBeforeSeek = provider.openGeneration.mock.calls.length;
+		await engine.setTime(8);
+		expect(provider.openGeneration).toHaveBeenCalledTimes(
+			generationsBeforeSeek + 1,
+		);
+		expect(engine.getCurrentTime()).toBe(8);
+	});
 });
 
 function createResource(trackId: string): PreviewAudioResource {
