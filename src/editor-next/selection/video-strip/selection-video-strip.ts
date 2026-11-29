@@ -1,6 +1,6 @@
 import type { MediaTimeUs } from "@/editor-core/model";
 import { clamp } from "@/lib/clamp";
-import { runWorkerJob } from "../../media-work/workers/worker-job";
+import { createWorkerPool } from "../../media-work/workers/worker-job";
 import type {
 	VideoStripThumbnailFrame,
 	VideoStripThumbnailProgress,
@@ -51,6 +51,17 @@ let thumbnailFrameCache = new WeakMap<
 	Blob,
 	Map<string, CachedVideoStripThumbnailFrame>
 >();
+
+const videoStripWorkerPool = createWorkerPool<
+	VideoStripWorkerRequest,
+	VideoStripThumbnailResult,
+	VideoStripThumbnailProgress
+>({
+	createAbortError,
+	createWorker: () => new VideoStripThumbnailWorker(),
+	failureMessage: "Video thumbnail worker failed.",
+	maxWorkers: 2,
+});
 
 export async function loadBrowserVideoStripThumbnails(
 	request: VideoStripThumbnailRequest,
@@ -199,6 +210,11 @@ export async function loadBrowserVideoStripThumbnails(
 
 export function clearVideoStripThumbnailCache() {
 	thumbnailFrameCache = new WeakMap();
+	videoStripWorkerPool.dispose();
+}
+
+export function releaseVideoStripSource(source: Blob) {
+	videoStripWorkerPool.releaseSource(source);
 }
 
 export function createVideoStripThumbnailWindow({
@@ -316,17 +332,11 @@ function loadWorkerVideoStripThumbnails({
 	signal,
 	...request
 }: VideoStripThumbnailRequest): Promise<VideoStripThumbnailResult> {
-	return runWorkerJob<
-		VideoStripWorkerRequest,
-		VideoStripThumbnailResult,
-		VideoStripThumbnailProgress
-	>({
-		createWorker: () => new VideoStripThumbnailWorker(),
+	return videoStripWorkerPool.run({
+		onProgress: onFrame,
 		request,
 		signal,
-		onProgress: onFrame,
-		createAbortError,
-		failureMessage: "Video thumbnail worker failed.",
+		sourceKey: request.source,
 	});
 }
 

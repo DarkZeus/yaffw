@@ -1,13 +1,19 @@
-import type {
-	WorkerJobRequest,
-	WorkerJobScope,
+import { errorMessage } from "@/lib/error-message";
+import { createWorkerInputCache } from "../../media-work/workers/worker-input-cache";
+import {
+	type WorkerJobScope,
+	bindWorkerJobHandler,
 } from "../../media-work/workers/worker-job";
 import type {
 	VideoStripThumbnailProgress,
 	VideoStripThumbnailResult,
 	VideoStripWorkerRequest,
 } from "../types/selection-video-strip.types";
-import { loadVideoStripThumbnailsOnCurrentThread } from "./selection-video-strip-loader";
+import {
+	isAbortError,
+	loadVideoStripThumbnailsFromPreparedTrack,
+	prepareVideoStripTrack,
+} from "./selection-video-strip-loader";
 
 const workerScope = self as unknown as WorkerJobScope<
 	VideoStripWorkerRequest,
@@ -15,21 +21,40 @@ const workerScope = self as unknown as WorkerJobScope<
 	VideoStripThumbnailProgress
 >;
 
-workerScope.addEventListener("message", (event) => {
-	if (event.data.type === "generate") {
-		void generateThumbnails(event.data);
-	}
+const inputCache = createWorkerInputCache({
+	prepare: prepareVideoStripTrack,
 });
 
-async function generateThumbnails({
-	request,
-}: WorkerJobRequest<VideoStripWorkerRequest>) {
-	const result = await loadVideoStripThumbnailsOnCurrentThread({
-		...request,
-		onFrame: (progress) => {
-			workerScope.postMessage({ progress, type: "progress" });
-		},
-	});
-
-	workerScope.postMessage({ result, type: "done" });
-}
+bindWorkerJobHandler({
+	isAbortError,
+	onReleaseSource: (sourceId) => {
+		inputCache.release(sourceId);
+	},
+	run: async ({ postProgress, request, signal, sourceId }) => {
+		try {
+			return await inputCache.withInput({
+				run: ({ prepared }) =>
+					loadVideoStripThumbnailsFromPreparedTrack(prepared, {
+						assetDurationUs: request.assetDurationUs,
+						devicePixelRatio: request.devicePixelRatio,
+						onFrame: postProgress,
+						signal,
+						thumbnailHeightPx: request.thumbnailHeightPx,
+						timestampsUs: request.timestampsUs,
+					}),
+				signal,
+				source: request.source,
+				sourceId,
+			});
+		} catch (error) {
+			if (signal.aborted || isAbortError(error)) {
+				throw error;
+			}
+			return {
+				reason: errorMessage(error),
+				status: "unavailable" as const,
+			};
+		}
+	},
+	scope: workerScope,
+});

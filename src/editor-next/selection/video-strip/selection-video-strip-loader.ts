@@ -1,4 +1,10 @@
-import { ALL_FORMATS, BlobSource, CanvasSink, Input } from "mediabunny";
+import {
+	ALL_FORMATS,
+	BlobSource,
+	CanvasSink,
+	Input,
+	type InputVideoTrack,
+} from "mediabunny";
 import type { MediaTimeUs } from "@/editor-core/model";
 import { clamp } from "@/lib/clamp";
 import { errorMessage } from "@/lib/error-message";
@@ -16,6 +22,20 @@ const MAX_THUMBNAIL_WIDTH_PX = 112;
 const THUMBNAIL_IMAGE_TYPE = "image/jpeg";
 const THUMBNAIL_IMAGE_QUALITY = 0.72;
 const CANVAS_POOL_SIZE = 1;
+
+export type PreparedVideoStripTrack =
+	| {
+			displayHeight: number;
+			displayWidth: number;
+			firstTimestamp: number;
+			status: "ready";
+			trackEndTimestamp: number;
+			videoTrack: InputVideoTrack;
+	  }
+	| {
+			reason: string;
+			status: "unavailable";
+	  };
 
 export async function loadVideoStripThumbnailsOnCurrentThread({
 	assetDurationUs,
@@ -46,14 +66,17 @@ export async function loadVideoStripThumbnailsOnCurrentThread({
 	try {
 		throwIfAborted(signal);
 		return await sourceFailure.run(
-			loadThumbnails(input, {
-				assetDurationUs,
-				devicePixelRatio,
-				onFrame,
-				signal,
-				thumbnailHeightPx,
-				timestampsUs,
-			}),
+			(async () => {
+				const prepared = await prepareVideoStripTrack(input);
+				return loadVideoStripThumbnailsFromPreparedTrack(prepared, {
+					assetDurationUs,
+					devicePixelRatio,
+					onFrame,
+					signal,
+					thumbnailHeightPx,
+					timestampsUs,
+				});
+			})(),
 		);
 	} catch (error) {
 		if (signal?.aborted || isAbortError(error)) {
@@ -70,19 +93,10 @@ export async function loadVideoStripThumbnailsOnCurrentThread({
 	}
 }
 
-async function loadThumbnails(
+export async function prepareVideoStripTrack(
 	input: Input,
-	{
-		assetDurationUs,
-		devicePixelRatio,
-		onFrame,
-		signal,
-		thumbnailHeightPx,
-		timestampsUs,
-	}: Omit<VideoStripThumbnailRequest, "source">,
-): Promise<VideoStripThumbnailResult> {
+): Promise<PreparedVideoStripTrack> {
 	const videoTrack = await input.getPrimaryVideoTrack();
-	throwIfAborted(signal);
 
 	if (!videoTrack) {
 		return {
@@ -112,12 +126,6 @@ async function loadThumbnails(
 			videoTrack.getFirstTimestamp(),
 			videoTrack.computeDuration(),
 		]);
-	throwIfAborted(signal);
-
-	const assetDurationSeconds = assetDurationUs / 1_000_000;
-	const thumbnailEndTimestamp = Number.isFinite(assetDurationSeconds)
-		? Math.min(trackEndTimestamp, assetDurationSeconds)
-		: trackEndTimestamp;
 
 	if (
 		!Number.isFinite(displayWidth) ||
@@ -125,6 +133,57 @@ async function loadThumbnails(
 		!Number.isFinite(displayHeight) ||
 		displayHeight <= 0 ||
 		!Number.isFinite(firstTimestamp) ||
+		!Number.isFinite(trackEndTimestamp) ||
+		trackEndTimestamp <= firstTimestamp
+	) {
+		return {
+			reason:
+				"The primary video track dimensions or duration could not be measured.",
+			status: "unavailable",
+		};
+	}
+
+	return {
+		displayHeight,
+		displayWidth,
+		firstTimestamp,
+		status: "ready",
+		trackEndTimestamp,
+		videoTrack,
+	};
+}
+
+export async function loadVideoStripThumbnailsFromPreparedTrack(
+	prepared: PreparedVideoStripTrack,
+	{
+		assetDurationUs,
+		devicePixelRatio,
+		onFrame,
+		signal,
+		thumbnailHeightPx,
+		timestampsUs,
+	}: Omit<VideoStripThumbnailRequest, "source">,
+): Promise<VideoStripThumbnailResult> {
+	throwIfAborted(signal);
+
+	if (prepared.status === "unavailable") {
+		return prepared;
+	}
+
+	const {
+		displayHeight,
+		displayWidth,
+		firstTimestamp,
+		trackEndTimestamp,
+		videoTrack,
+	} = prepared;
+
+	const assetDurationSeconds = assetDurationUs / 1_000_000;
+	const thumbnailEndTimestamp = Number.isFinite(assetDurationSeconds)
+		? Math.min(trackEndTimestamp, assetDurationSeconds)
+		: trackEndTimestamp;
+
+	if (
 		!Number.isFinite(thumbnailEndTimestamp) ||
 		thumbnailEndTimestamp <= firstTimestamp
 	) {
@@ -199,9 +258,7 @@ async function loadThumbnails(
 			index += 1;
 		}
 	} finally {
-		if (signal?.aborted) {
-			await iterator.return?.();
-		}
+		await iterator.return?.();
 	}
 
 	if (frames.length === 0) {

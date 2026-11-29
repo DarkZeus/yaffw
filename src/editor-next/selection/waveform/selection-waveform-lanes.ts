@@ -1,4 +1,4 @@
-import { runWorkerJob } from "../../media-work/workers/worker-job";
+import { createWorkerPool } from "../../media-work/workers/worker-job";
 import type {
 	WaveformLaneRequest,
 	WaveformLaneResult,
@@ -23,6 +23,16 @@ let waveformLaneResultCache = new WeakMap<
 	Blob,
 	Map<string, WaveformLaneResult>
 >();
+
+const waveformWorkerPool = createWorkerPool<
+	WaveformWorkerRequest,
+	WaveformLaneResult
+>({
+	createAbortError: createWaveformAbortError,
+	createWorker: () => new WaveformLaneWorker(),
+	failureMessage: "Waveform worker failed.",
+	maxWorkers: 2,
+});
 
 export async function loadBrowserWaveformLane({
 	assetDurationUs,
@@ -89,6 +99,11 @@ export async function loadBrowserWaveformLane({
 
 export function clearWaveformLaneCache() {
 	waveformLaneResultCache = new WeakMap();
+	waveformWorkerPool.dispose();
+}
+
+export function releaseWaveformSource(source: Blob) {
+	waveformWorkerPool.releaseSource(source);
 }
 
 function loadWorkerWaveformLane({
@@ -97,12 +112,10 @@ function loadWorkerWaveformLane({
 	source,
 	trackIndex,
 }: WaveformLaneRequest): Promise<WaveformLaneResult> {
-	return runWorkerJob<WaveformWorkerRequest, WaveformLaneResult>({
-		createWorker: () => new WaveformLaneWorker(),
+	return waveformWorkerPool.run({
 		request: { assetDurationUs, source, trackIndex },
 		signal,
-		createAbortError: createWaveformAbortError,
-		failureMessage: "Waveform worker failed.",
+		sourceKey: source,
 	});
 }
 

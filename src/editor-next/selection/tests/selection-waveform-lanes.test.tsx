@@ -140,25 +140,30 @@ vi.mock("../waveform/selection-waveform-lanes.worker?worker", () => {
 			},
 		);
 
-		postMessage = vi.fn(() => {
-			if (waveformWorkerMock.deferResponse) {
-				return;
-			}
-
-			queueMicrotask(() => {
-				if (waveformWorkerMock.errorMessage) {
-					this.dispatch("error", { message: waveformWorkerMock.errorMessage });
+		postMessage = vi.fn(
+			(message: { jobId?: number; sourceId?: number; type?: string }) => {
+				if (message.type !== "generate" || waveformWorkerMock.deferResponse) {
 					return;
 				}
 
-				this.dispatch("message", {
-					data: {
-						result: waveformWorkerMock.result,
-						type: "done",
-					},
+				queueMicrotask(() => {
+					if (waveformWorkerMock.errorMessage) {
+						this.dispatch("error", {
+							message: waveformWorkerMock.errorMessage,
+						});
+						return;
+					}
+
+					this.dispatch("message", {
+						data: {
+							jobId: message.jobId,
+							result: waveformWorkerMock.result,
+							type: "done",
+						},
+					});
 				});
-			});
-		});
+			},
+		);
 
 		terminate = vi.fn();
 
@@ -387,8 +392,18 @@ describe("loadBrowserWaveformLane", () => {
 		expect(Array.from(result.samples)).toEqual([0.25, 1]);
 		expect(mediabunnyMock.inputInstances).toHaveLength(0);
 		expect(waveformWorkerMock.instances).toHaveLength(1);
+		expect(waveformWorkerMock.instances[0]?.terminate).not.toHaveBeenCalled();
 
-		expect(waveformWorkerMock.instances[0]?.terminate).toHaveBeenCalledTimes(1);
+		// Second track of the same asset reuses the same warm worker and sourceId.
+		const second = await loadBrowserWaveformLane({
+			assetDurationUs: readyAsset.durationUs,
+			source,
+			track: readyAsset.tracks.audio[1],
+			trackIndex: 1,
+		});
+		expect(second.status).toBe("ready");
+		expect(waveformWorkerMock.instances).toHaveLength(1);
+		expect(waveformWorkerMock.instances[0]?.terminate).not.toHaveBeenCalled();
 	});
 
 	it("keeps a worker's domain-unavailable result final instead of decoding on the current thread", async () => {
@@ -405,7 +420,7 @@ describe("loadBrowserWaveformLane", () => {
 		});
 		expect(result).toEqual(waveformWorkerMock.result);
 		expect(mediabunnyMock.inputInstances).toHaveLength(0);
-		expect(waveformWorkerMock.instances[0]?.terminate).toHaveBeenCalledOnce();
+		expect(waveformWorkerMock.instances[0]?.terminate).not.toHaveBeenCalled();
 	});
 
 	it("falls back to the current thread when the worker script fails to start", async () => {

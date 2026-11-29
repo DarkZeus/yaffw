@@ -97,18 +97,24 @@ vi.mock("../video-strip/selection-video-strip.worker?worker", () => {
 			},
 		);
 
-		postMessage = vi.fn(() => {
-			queueMicrotask(() => {
-				for (const listener of this.listeners.get("message") ?? []) {
-					listener({
-						data: {
-							result: videoStripWorkerMock.result,
-							type: "done",
-						},
-					});
+		postMessage = vi.fn(
+			(message: { jobId?: number; sourceId?: number; type?: string }) => {
+				if (message.type !== "generate") {
+					return;
 				}
-			});
-		});
+				queueMicrotask(() => {
+					for (const listener of this.listeners.get("message") ?? []) {
+						listener({
+							data: {
+								jobId: message.jobId,
+								result: videoStripWorkerMock.result,
+								type: "done",
+							},
+						});
+					}
+				});
+			},
+		);
 
 		terminate = vi.fn();
 
@@ -470,8 +476,51 @@ describe("video strip thumbnail generation", () => {
 			status: "unavailable",
 		});
 		expect(videoStripWorkerMock.instances).toHaveLength(1);
-		expect(videoStripWorkerMock.instances[0]?.terminate).toHaveBeenCalledOnce();
+		expect(videoStripWorkerMock.instances[0]?.terminate).not.toHaveBeenCalled();
 		expect(mediabunnyMock.inputInstances).toHaveLength(0);
+	});
+
+	it("reuses a single warm worker across sequential video-strip windows for the same source", async () => {
+		vi.stubGlobal("Worker", vi.fn());
+		const source = new Blob(["video"], { type: "video/mp4" });
+		videoStripWorkerMock.result = {
+			frames: [
+				{
+					imageBlob: new Blob(["frame"], { type: "image/jpeg" }),
+					index: 0,
+					timestampUs: 1_000_000,
+				},
+			],
+			status: "ready",
+			thumbnailHeightPx: 54,
+			thumbnailWidthPx: 96,
+		};
+
+		const first = await loadBrowserVideoStripThumbnails({
+			assetDurationUs: 8_000_000,
+			devicePixelRatio: 1,
+			source,
+			thumbnailHeightPx: 54,
+			timestampsUs: [1_000_000],
+		});
+		expect(first.status).toBe("ready");
+
+		const second = await loadBrowserVideoStripThumbnails({
+			assetDurationUs: 8_000_000,
+			devicePixelRatio: 1,
+			source,
+			thumbnailHeightPx: 54,
+			timestampsUs: [3_000_000],
+		});
+		expect(second.status).toBe("ready");
+		expect(videoStripWorkerMock.instances).toHaveLength(1);
+		expect(videoStripWorkerMock.instances[0]?.terminate).not.toHaveBeenCalled();
+		const posted =
+			videoStripWorkerMock.instances[0]!.postMessage.mock.calls.map(
+				(call) => call[0] as { sourceId?: number; type?: string },
+			);
+		expect(posted[0]?.sourceId).toBeTypeOf("number");
+		expect(posted[1]?.sourceId).toBe(posted[0]?.sourceId);
 	});
 
 	it("disposes main-thread decoding as soon as its viewport request aborts", async () => {

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { ReadyMediaAsset } from "@/editor-core/model";
 import {
 	cancelBrowserFrame,
@@ -13,7 +13,10 @@ import type {
 	VideoStripThumbnailProgress,
 	VideoStripThumbnailState,
 } from "../types/selection-video-strip.types";
-import type { VideoStripThumbnailWindow } from "./selection-video-strip";
+import {
+	type VideoStripThumbnailWindow,
+	releaseVideoStripSource,
+} from "./selection-video-strip";
 import { VIDEO_STRIP_THUMBNAIL_HEIGHT_PX } from "./selection-video-strip-loader";
 
 type ThumbnailRequestOptions = {
@@ -66,6 +69,16 @@ export function useVideoStripThumbnails(
 		// Use render state so an interrupted render cannot replace the committed request.
 		setRequest(createRequest(options));
 	}
+
+	useEffect(() => {
+		const scope = options.activeMediaAssetCleanupScope;
+		const source = options.source;
+		if (!scope) return;
+		const registration = scope.registerCleanup(() => {
+			releaseVideoStripSource(source);
+		});
+		return registration.dispose;
+	}, [options.activeMediaAssetCleanupScope, options.source]);
 
 	useLayoutEffect(() => {
 		const window = request.thumbnailWindow;

@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import type { AudioMediaTrack, ReadyMediaAsset } from "@/editor-core/model";
 import { errorMessage } from "@/lib/error-message";
 import type { ActiveMediaAssetCleanupScope } from "../../media-work/scopes/active-media-asset-cleanup-scope";
-import type {
-	WaveformLaneLoader,
-	WaveformLaneResult,
-	WaveformLaneState,
+import {
+	type WaveformLaneLoader,
+	type WaveformLaneResult,
+	type WaveformLaneState,
 } from "../types/selection-waveform-lanes.types";
+import { releaseWaveformSource } from "./selection-waveform-lanes";
 
 export function useWaveformLaneStates({
 	activeMediaAssetCleanupScope,
@@ -44,7 +45,10 @@ export function useWaveformLaneStates({
 
 		const controller = new AbortController();
 		const registration = request.activeMediaAssetCleanupScope?.registerCleanup(
-			() => controller.abort(),
+			() => {
+				controller.abort();
+				releaseWaveformSource(request.source);
+			},
 		);
 		request.asset.tracks.audio.forEach((track, index) => {
 			void loadLane(track, index);

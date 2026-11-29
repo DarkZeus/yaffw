@@ -5,6 +5,7 @@ import {
 	BlobSource,
 	EncodedPacketSink,
 	Input,
+	type InputAudioTrack,
 } from "mediabunny";
 import { errorMessage } from "@/lib/error-message";
 import {
@@ -48,7 +49,15 @@ export async function loadDecodedWaveformLane({
 
 	try {
 		return await sourceFailure.run(
-			decodeWaveformLane({ assetDurationUs, input, signal, trackIndex }),
+			(async () => {
+				const tracks = await prepareWaveformTracks(input);
+				return decodeWaveformLaneFromTracks({
+					assetDurationUs,
+					signal,
+					trackIndex,
+					tracks,
+				});
+			})(),
 		);
 	} catch (error) {
 		if (signal?.aborted || isWaveformAbortError(error)) {
@@ -65,18 +74,23 @@ export async function loadDecodedWaveformLane({
 	}
 }
 
-async function decodeWaveformLane({
+export function prepareWaveformTracks(
+	input: Input,
+): Promise<InputAudioTrack[]> {
+	return input.getAudioTracks();
+}
+
+export async function decodeWaveformLaneFromTracks({
 	assetDurationUs,
-	input,
 	signal,
 	trackIndex,
+	tracks,
 }: Pick<
 	WaveformLaneLoadRequest,
 	"assetDurationUs" | "signal" | "trackIndex"
 > & {
-	input: Input;
+	tracks: InputAudioTrack[];
 }): Promise<WaveformLaneResult> {
-	const tracks = await input.getAudioTracks();
 	throwIfAborted(signal);
 
 	const track = tracks[trackIndex];
