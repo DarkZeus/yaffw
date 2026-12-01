@@ -1,5 +1,13 @@
 import { Loader2 } from "lucide-react";
-import { Activity, lazy, Suspense, useEffect, useMemo, useState } from "react";
+import {
+	Activity,
+	lazy,
+	Suspense,
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+} from "react";
 import { detectRuntimeSupport } from "@/editor-core/runtime-capabilities";
 import { useSingleAssetEditingSession } from "../session/use-single-asset-editing-session";
 import { EditorNextRouteComposition } from "./editor-next-route-composition";
@@ -9,6 +17,19 @@ const AudioWorkspace = lazy(loadAudioWorkspace);
 const WORKSPACE_STORAGE_KEY = "yaffw-last-workspace";
 const WORKSPACES = ["Cut", "Audio"] as const;
 type Workspace = (typeof WORKSPACES)[number];
+
+export function parseWorkspaceHash(hash: string): Workspace | null {
+	const normalized = hash.replace(/^#\/?/, "").trim().toLowerCase();
+	if (!normalized) return null;
+	return (
+		WORKSPACES.find((workspace) => workspace.toLowerCase() === normalized) ??
+		null
+	);
+}
+
+export function workspaceHash(workspace: Workspace): string {
+	return `#${workspace.toLowerCase()}`;
+}
 
 function WorkspaceLoadingFallback({ label }: { label: string }) {
 	return (
@@ -24,7 +45,11 @@ function WorkspaceLoadingFallback({ label }: { label: string }) {
 	);
 }
 
-function lastWorkspace(): Workspace {
+function initialWorkspace(): Workspace {
+	if (typeof window !== "undefined") {
+		const fromHash = parseWorkspaceHash(window.location.hash);
+		if (fromHash) return fromHash;
+	}
 	try {
 		const saved = localStorage.getItem(WORKSPACE_STORAGE_KEY);
 		if (saved === "Audio") return saved;
@@ -37,8 +62,54 @@ function lastWorkspace(): Workspace {
 export function EditorNextRoute() {
 	const runtime = useMemo(() => detectRuntimeSupport(), []);
 	const editingSession = useSingleAssetEditingSession({ runtime });
-	const [workspace, setWorkspace] = useState(lastWorkspace);
+	const [workspace, setWorkspace] = useState(initialWorkspace);
 	const [openedAudio, setOpenedAudio] = useState(workspace === "Audio");
+
+	const activateWorkspace = useCallback(
+		(next: Workspace, options?: { syncHash?: boolean }) => {
+			if (next === "Audio") setOpenedAudio(true);
+			setWorkspace(next);
+			try {
+				localStorage.setItem(WORKSPACE_STORAGE_KEY, next);
+			} catch {
+				// Workspace switching still works for this tab.
+			}
+			if (options?.syncHash && typeof window !== "undefined") {
+				const targetHash = workspaceHash(next);
+				if (window.location.hash.toLowerCase() !== targetHash) {
+					try {
+						window.history.pushState(
+							null,
+							"",
+							`${window.location.pathname}${window.location.search}${targetHash}`,
+						);
+					} catch {
+						window.location.hash = targetHash;
+					}
+				}
+			}
+		},
+		[],
+	);
+
+	// Sync workspace when navigating via URL hash or browser Back/Forward
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const syncFromLocation = () => {
+			const fromHash = parseWorkspaceHash(window.location.hash);
+			if (fromHash) {
+				activateWorkspace(fromHash, { syncHash: false });
+			} else if (window.location.hash === "") {
+				activateWorkspace("Cut", { syncHash: false });
+			}
+		};
+		window.addEventListener("hashchange", syncFromLocation);
+		window.addEventListener("popstate", syncFromLocation);
+		return () => {
+			window.removeEventListener("hashchange", syncFromLocation);
+			window.removeEventListener("popstate", syncFromLocation);
+		};
+	}, [activateWorkspace]);
 
 	// Warm lazy workspace chunks during idle time so switching tabs is instant
 	useEffect(() => {
@@ -86,13 +157,7 @@ export function EditorNextRoute() {
 							if (page === "Audio") void loadAudioWorkspace();
 						}}
 						onClick={() => {
-							if (page === "Audio") setOpenedAudio(true);
-							setWorkspace(page);
-							try {
-								localStorage.setItem(WORKSPACE_STORAGE_KEY, page);
-							} catch {
-								// Workspace switching still works for this tab.
-							}
+							activateWorkspace(page, { syncHash: true });
 						}}
 					>
 						{page}

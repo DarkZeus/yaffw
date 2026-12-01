@@ -223,6 +223,7 @@ const silentVideoAsset: ReadyMediaAsset = {
 
 beforeEach(() => {
 	window.localStorage.clear();
+	window.history.replaceState(null, "", "/");
 	routeMockState.audioWorkspaceProps.length = 0;
 	routeMockState.editingSession = createMockEditingSession();
 });
@@ -230,6 +231,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	window.localStorage.clear();
+	window.history.replaceState(null, "", "/");
 });
 
 describe("EditorNextRoute Cut | Audio workspace tabs", () => {
@@ -259,6 +261,7 @@ describe("EditorNextRoute Cut | Audio workspace tabs", () => {
 
 		fireEvent.click(within(nav).getByRole("button", { name: "Audio" }));
 		expect(window.localStorage.getItem("yaffw-last-workspace")).toBe("Audio");
+		expect(window.location.hash).toBe("#audio");
 
 		await waitFor(() => {
 			expect(screen.getByTestId("mock-audio-workspace")).toBeTruthy();
@@ -281,10 +284,12 @@ describe("EditorNextRoute Cut | Audio workspace tabs", () => {
 
 		fireEvent.click(within(nav).getByRole("button", { name: "Cut" }));
 		expect(window.localStorage.getItem("yaffw-last-workspace")).toBe("Cut");
+		expect(window.location.hash).toBe("#cut");
 		expect(screen.queryByTestId("mock-audio-workspace")).toBeNull();
 		expect(routeMockState.audioWorkspaceProps.at(-1)?.active).toBe(false);
 
 		fireEvent.click(within(nav).getByRole("button", { name: "Audio" }));
+		expect(window.location.hash).toBe("#audio");
 		await waitFor(() => {
 			expect(
 				screen.getByRole("button", { name: "Audio state 1" }),
@@ -308,5 +313,35 @@ describe("EditorNextRoute Cut | Audio workspace tabs", () => {
 			active: true,
 			cutSelectionHandoff: null,
 		});
+	});
+
+	it("opens the workspace matching the URL hash (#audio, #cut) and responds to hashchange", async () => {
+		window.localStorage.setItem("yaffw-last-workspace", "Cut");
+		window.history.replaceState(null, "", "/#audio");
+
+		render(<EditorNextRoute />);
+		await waitFor(() => {
+			expect(screen.getByTestId("mock-audio-workspace")).toBeTruthy();
+		});
+
+		// Navigate via hashchange back to Cut
+		window.history.replaceState(null, "", "/#cut");
+		window.dispatchEvent(new HashChangeEvent("hashchange"));
+		await waitFor(() => {
+			expect(screen.queryByTestId("mock-audio-workspace")).toBeNull();
+		});
+		const nav = screen.getByRole("navigation", { name: "Editor workspace" });
+		expect(
+			within(nav)
+				.getByRole("button", { name: "Cut" })
+				.getAttribute("aria-pressed"),
+		).toBe("true");
+
+		// Unknown hash leaves current workspace intact on reload fallback
+		cleanup();
+		window.localStorage.setItem("yaffw-last-workspace", "Audio");
+		window.history.replaceState(null, "", "/#cut");
+		render(<EditorNextRoute />);
+		expect(screen.queryByTestId("mock-audio-workspace")).toBeNull();
 	});
 });
