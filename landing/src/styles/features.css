@@ -65,3 +65,25 @@
 	gap: 48px;
 	margin: 48px 0 0;
 }
+.audio-showcase {
+	margin: 0;
+}
+.audio-showcase__shot {
+	overflow: hidden;
+	border-radius: 8px;
+	background: var(--surface);
+	box-shadow: 0 0 0 1px var(--border);
+}
+.audio-showcase__shot img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+.audio-showcase figcaption {
+	padding-top: 14px;
+	color: var(--muted-foreground);
+	font-size: 13px;
+}
+.audio-showcase__notes {
+	margin-top: 48px;
+}

@@ -3,6 +3,7 @@ import { Image, Picture } from "astro:assets";
 import { getCollection } from "astro:content";
 import brandIcon from "../../public/assets/icon-192.png";
 import audioPanel from "../assets/audio-panel.jpg";
+import audioWorkspace from "../assets/audio-workspace.jpg";
 import exportPanel from "../assets/export-panel.jpg";
 import SelectionExample from "../components/SelectionExample.astro";
 import WorkbenchScreenshot from "../components/WorkbenchScreenshot.astro";
@@ -18,8 +19,8 @@ const latestRelease = (await getCollection("changelog")).sort(
 <Base
 	canonicalPath="/"
 	title="YAFFW: edit local video in your browser"
-	description="YAFFW is a video editor that runs in a browser tab. Open a local video, keep the part you want, adjust the audio, and export. Your video is never uploaded."
-	ogDescription="Cut, mix and export video without uploading it. Runs entirely in your browser."
+	description="YAFFW is a local-first video and multitrack audio editor that runs in a browser tab. Cut clips, arrange and mix multitrack audio, and export without uploading your files."
+	ogDescription="Cut video, mix multitrack audio, and export without uploading your files. Runs entirely in your browser."
 >
 	<section class="hero container" id="top" tabindex="-1" data-scroll-target>
 		<div class="hero__copy">
@@ -30,8 +31,8 @@ const latestRelease = (await getCollection("changelog")).sort(
 			</h1>
 			<div class="hero__intro">
 				<p class="hero__lead">
-					Trim clips, mix multi-track audio, and export without uploading your
-					file. Runs entirely in your browser tab.
+					Cut video, edit multitrack audio, and export without uploading your
+					files. Runs entirely in your browser tab.
 				</p>
 				<div class="hero__ctas">
 					<a class="btn btn--primary btn--lg" href={EDITOR_URL}>
@@ -99,7 +100,7 @@ const latestRelease = (await getCollection("changelog")).sort(
 				<div>
 					<h2 class="section__title">Keep the part you want.</h2>
 					<p class="chapter-lead">
-						One video, from the first preview to the final export.
+						One video or audio file, from the first preview to the final export.
 					</p>
 				</div>
 			</header>
@@ -108,10 +109,10 @@ const latestRelease = (await getCollection("changelog")).sort(
 					<span class="workflow__number" aria-hidden="true">
 						01
 					</span>
-					<b>Open a video</b>
+					<b>Open a media file</b>
 					<p>
-						Drop a file into the editor or use the picker. Inspect its details
-						and embedded tracks.
+						Drop a video or audio file into Cut or use the picker. Inspect its
+						details and embedded tracks.
 					</p>
 				</li>
 				<li>
@@ -120,8 +121,8 @@ const latestRelease = (await getCollection("changelog")).sort(
 					</span>
 					<b>Choose what to keep</b>
 					<p>
-						Drag the Selection, zoom into the waveform, scrub or type exact
-						timecodes, or step through the preview one frame at a time.
+						Drag the Selection, pinch-zoom into the waveform, scrub or type
+						exact timecodes, or step through the preview one frame at a time.
 					</p>
 				</li>
 				<li>
@@ -130,8 +131,8 @@ const latestRelease = (await getCollection("changelog")).sort(
 					</span>
 					<b>Review and download</b>
 					<p>
-						Choose format and quality, Apply settings, review the plan, then
-						export and download the result.
+						Choose video or audio-only format and quality, Apply settings,
+						review the plan, then export and download.
 					</p>
 				</li>
 			</ol>
@@ -140,9 +141,71 @@ const latestRelease = (await getCollection("changelog")).sort(
 			</div>
 			<p class="footnote">
 				The selection starts as the whole file. You can also change a file’s
-				format or audio without cutting it.
+				format or extract its audio without cutting it.
 			</p>
 			<SelectionExample />
+		</div>
+	</section>
+
+	<section class="section" id="audio" tabindex="-1" data-scroll-target>
+		<div class="container">
+			<header class="chapter-head">
+				<p class="chapter-label">Audio workspace</p>
+				<div>
+					<h2 class="section__title">Mix multitrack audio.</h2>
+					<p class="chapter-lead">
+						Switch to the Audio tab to layer clips, shape fades and crossfades,
+						and export a finished mix without leaving the browser.
+					</p>
+				</div>
+			</header>
+			<figure class="audio-showcase">
+				<div class="audio-showcase__shot">
+					<Picture
+						src={audioWorkspace}
+						widths={[480, 640, 800, 1200, 1400, 1600]}
+						formats={["avif", "webp"]}
+						fallbackFormat="jpg"
+						quality={85}
+						sizes="(max-width: 767px) calc(100vw - 48px), (max-width: 1279px) calc(100vw - 80px), 1160px"
+						loading="lazy"
+						alt="YAFFW’s multitrack Audio workspace showing three color-coded tracks with waveforms, a 500 ms seam crossfade, fade-in and fade-out curves, a draggable playhead, and the docked Clip Inspector."
+					/>
+				</div>
+				<figcaption>
+					YAFFW · Audio workspace with three tracks, fades, crossfade, and Clip
+					Inspector
+				</figcaption>
+			</figure>
+			<div class="feature-notes audio-showcase__notes">
+				<article>
+					<h3>Arrange across tracks</h3>
+					<p>
+						Drop multiple audio or video files directly onto tracks or into the
+						Files panel, or insert your active Cut selection. Split with Blade,
+						ripple-delete ranges, resize track heights, and hear live audio
+						scrubbing as you drag the playhead.
+					</p>
+				</article>
+				<article>
+					<h3>Shape gain, fades, and seams</h3>
+					<p>
+						Drag per-clip gain lines, fade-in and fade-out corner handles, and
+						Equal power, Linear, or Dip to silence crossfades. Balance each
+						track’s dB level, stereo pan, mute, and solo with live stereo
+						meters.
+					</p>
+				</article>
+				<article>
+					<h3>Export mix with loudness targets</h3>
+					<p>
+						Export to M4A, WAV, MP3, FLAC, OGG, or ADTS with optional two-pass
+						BS.1770 loudness normalization (Podcast −16 LUFS, Streaming −14
+						LUFS, Broadcast −23 LUFS, or peak ceiling) and preview before
+						downloading.
+					</p>
+				</article>
+			</div>
 		</div>
 	</section>
 
@@ -243,9 +306,9 @@ const latestRelease = (await getCollection("changelog")).sort(
 					<h3>Choose your output</h3>
 					<p>
 						Keep source video untouched with fast stream-copy when your
-						container and selection allow it, or re-encode with custom format,
-						codecs, resolution, and quality. Codec support depends on your
-						browser.
+						container and selection allow it, re-encode with custom codecs and
+						resolution, or export standalone audio (M4A, WAV, MP3, FLAC, OGG, or
+						ADTS). Codec support depends on your browser.
 					</p>
 				</article>
 			</div>
@@ -268,9 +331,9 @@ const latestRelease = (await getCollection("changelog")).sort(
 				<article>
 					<h3>Preview and inspect</h3>
 					<p>
-						Scrub live frames, click, drag, or two-finger swipe timecodes, step
-						frames, or change preview speed without pausing playback. Preview
-						volume and speed do not change the export.
+						Scrub live frames, pinch-zoom timelines, click, drag, or two-finger
+						swipe timecodes, step frames, or change preview speed without
+						pausing playback. Preview volume and speed do not change the export.
 					</p>
 				</article>
 			</div>
@@ -278,15 +341,16 @@ const latestRelease = (await getCollection("changelog")).sort(
 				<div>
 					<dt>Containers</dt>
 					<dd>
-						Open MP4, MOV, MKV, and WebM files; export to MP4, MOV, WebM, or MKV
-						depending on your browser.
+						Open MP4, MOV, MKV, WebM, WAV, MP3, M4A, FLAC, and OGG files; export
+						video or standalone audio (M4A, WAV, MP3, FLAC, OGG, ADTS).
 					</dd>
 				</div>
 				<div>
-					<dt>Audio tracks</dt>
+					<dt>Audio mixing</dt>
 					<dd>
-						Multi-track recordings (such as OBS mic + desktop captures), live
-						stereo meters, solo monitoring, and one-sided stereo fixes.
+						Balance embedded OBS tracks in Cut or switch to the multitrack Audio
+						workspace for clips, fades, crossfades, and BS.1770 loudness
+						targets.
 					</dd>
 				</div>
 				<div>
@@ -385,14 +449,17 @@ const latestRelease = (await getCollection("changelog")).sort(
 				</h2>
 				<ul class="limits">
 					<li>
-						<b>Multiple videos and audio-only files</b>
-						<span>Today YAFFW opens one video at a time.</span>
+						<b>Multi-clip video timelines</b>
+						<span>
+							Cut edits one video or audio file at a time; the Audio workspace
+							handles multi-file audio mixes.
+						</span>
 					</li>
 					<li>
 						<b>Saving your edit across refreshes</b>
 						<span>
-							Today a refresh clears the loaded video, selection and export
-							result. YAFFW already remembers layout and presets.
+							Today a refresh clears the loaded session and export result. YAFFW
+							already remembers layout, appearance, and presets.
 						</span>
 					</li>
 				</ul>
@@ -572,7 +639,7 @@ pnpm dev`}</code>
 		<div>
 			<p class="chapter-label">YAFFW</p>
 			<h2>
-				Open a video.
+				Open a file.
 				<br />
 				Make your edit.
 			</h2>
