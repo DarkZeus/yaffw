@@ -18,7 +18,7 @@ export function createGeneratedMediaMetadata({
 	resolvedOutput,
 	selection,
 }: {
-	asset: ReadyMediaAsset;
+	asset: Pick<ReadyMediaAsset, "id" | "provenance">;
 	blob: Blob;
 	fileName?: string;
 	generatedMediaId?: string;

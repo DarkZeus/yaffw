@@ -4,7 +4,7 @@ export type PreviewGainChangeMode = "immediate" | "ramp";
 
 export type PreviewGainParam = {
 	value: number;
-	cancelAndHoldAtTime: (time: number) => unknown;
+	cancelAndHoldAtTime?: (time: number) => unknown;
 	cancelScheduledValues: (time: number) => unknown;
 	linearRampToValueAtTime: (value: number, time: number) => unknown;
 	setValueAtTime: (value: number, time: number) => unknown;
@@ -39,6 +39,7 @@ export function createPreviewGainTransition(
 	function writeImmediateGain(target: number, timeSeconds: number) {
 		param.cancelScheduledValues(timeSeconds);
 		param.setValueAtTime(target, timeSeconds);
+		param.value = target;
 	}
 
 	return {
@@ -58,7 +59,11 @@ export function createPreviewGainTransition(
 			if (target === transition.target) return;
 			const from = gainAtTime(transition, timeSeconds);
 			const end = timeSeconds + PREVIEW_GAIN_TRANSITION_SECONDS;
-			param.cancelAndHoldAtTime(timeSeconds);
+			if (typeof param.cancelAndHoldAtTime === "function") {
+				param.cancelAndHoldAtTime(timeSeconds);
+			} else {
+				param.cancelScheduledValues(timeSeconds);
+			}
 			param.setValueAtTime(from, timeSeconds);
 			param.linearRampToValueAtTime(target, end);
 			transition = { status: "ramping", from, target, start: timeSeconds, end };

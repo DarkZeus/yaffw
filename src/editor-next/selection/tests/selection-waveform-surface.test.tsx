@@ -94,6 +94,18 @@ describe("WaveformSurface", () => {
 		expect(computedStyleSpy).toHaveBeenCalledTimes(2);
 	});
 
+	it("renders a sub-range slice of samples in WaveformCanvas", () => {
+		const { container } = render(
+			<WaveformCanvas
+				samples={new Float32Array([0.1, 0.9, 0.2, 0.8])}
+				sourceDurationUs={4_000_000}
+				sourceEndUs={3_000_000}
+				sourceStartUs={1_000_000}
+			/>,
+		);
+		expect(container.querySelector("canvas")).not.toBeNull();
+	});
+
 	it("culls an ultra-wide zoomed waveform to the visible scroll viewport plus overscan and skips redraws inside overscan", () => {
 		let scrollLeft = 10_000;
 		const resizeCallbacks: Array<() => void> = [];

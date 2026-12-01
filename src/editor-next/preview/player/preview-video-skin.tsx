@@ -37,6 +37,7 @@ const zeroSnapshot = () => 0;
  */
 export function PreviewVideoSkin({
 	children,
+	nativeSource = true,
 	durationUs,
 	frameDurationUs,
 	fullscreenRef,
@@ -48,6 +49,7 @@ export function PreviewVideoSkin({
 	subscribePlayheadUs,
 }: {
 	children: ReactNode;
+	nativeSource?: boolean;
 	durationUs: MediaTimeUs;
 	frameDurationUs?: MediaTimeUs;
 	fullscreenRef: RefObject<HTMLDivElement | null>;
@@ -61,10 +63,14 @@ export function PreviewVideoSkin({
 	return (
 		<Container className="preview-video-skin" ref={fullscreenRef} tabIndex={-1}>
 			{children}
-			<BufferingIndicator className="preview-video-buffering">
-				<LoaderCircle aria-hidden="true" />
-			</BufferingIndicator>
-			<PreviewVideoError />
+			{nativeSource && (
+				<>
+					<BufferingIndicator className="preview-video-buffering">
+						<LoaderCircle aria-hidden="true" />
+					</BufferingIndicator>
+					<PreviewVideoError />
+				</>
+			)}
 			<Gesture type="doubletap" pointer="mouse" action="toggleFullscreen" />
 			<Controls.Root>
 				<Controls.Backdrop className="preview-video-backdrop" />
@@ -75,6 +81,7 @@ export function PreviewVideoSkin({
 					>
 						<PreviewVideoTimeline
 							durationUs={durationUs}
+							editableTimecode={nativeSource}
 							frameDurationUs={frameDurationUs}
 							getPlayheadUs={getPlayheadUs}
 							onPreviewSeek={onPreviewSeek}
@@ -85,16 +92,20 @@ export function PreviewVideoSkin({
 						<span className="preview-video-time preview-video-duration">
 							{formatMediaTime(durationUs)}
 						</span>
-						<PreviewChaptersMenu
-							durationUs={durationUs}
-							onChapterSelected={onChapterSelected}
-						/>
-						<CaptionsButton className="preview-video-button">
-							<Captions aria-hidden="true" />
-						</CaptionsButton>
-						<PiPButton className="preview-video-button">
-							<PictureInPicture2 aria-hidden="true" />
-						</PiPButton>
+						{nativeSource && (
+							<>
+								<PreviewChaptersMenu
+									durationUs={durationUs}
+									onChapterSelected={onChapterSelected}
+								/>
+								<CaptionsButton className="preview-video-button">
+									<Captions aria-hidden="true" />
+								</CaptionsButton>
+								<PiPButton className="preview-video-button">
+									<PictureInPicture2 aria-hidden="true" />
+								</PiPButton>
+							</>
+						)}
 						<FullscreenButton
 							className="preview-video-button"
 							render={(props, state) => (
@@ -116,6 +127,7 @@ export function PreviewVideoSkin({
 
 function PreviewVideoTimeline({
 	durationUs,
+	editableTimecode,
 	frameDurationUs,
 	onPreviewSeek,
 	onSeek,
@@ -124,6 +136,7 @@ function PreviewVideoTimeline({
 	subscribePlayheadUs,
 }: {
 	durationUs: MediaTimeUs;
+	editableTimecode: boolean;
 	frameDurationUs?: MediaTimeUs;
 	onPreviewSeek?: (timeUs: MediaTimeUs) => void;
 	onSeek: (timeUs: MediaTimeUs) => void;
@@ -144,37 +157,44 @@ function PreviewVideoTimeline({
 
 	return (
 		<>
-			<InlineEditableValue
-				ariaLabel="Seek preview time"
-				buttonClassName="preview-video-time preview-video-time-button"
-				disabled={durationUs <= 0}
-				displayValue={formatMediaTime(currentPlayheadUs)}
-				inputClassName="preview-video-time preview-video-time-input"
-				onCommit={(rawValue) => {
-					const parsed = parseMediaTimeInput(rawValue);
-					if (parsed === null) return;
-					onSeek(clamp(parsed, 0, durationUs));
-				}}
-				scrub={{
-					coarseStep: 1_000_000,
-					defaultValue: 0,
-					finePixelsPerStep: 8,
-					fineStep: fineStepUs,
-					formatValue: formatMediaTime,
-					max: durationUs,
-					min: 0,
-					onScrubCancel: onSeek,
-					onScrubChange: onPreviewSeek ?? onSeek,
-					onScrubCommit: onSeek,
-					parseValue: parseMediaTimeInput,
-					pixelsPerStep: 4,
-					step: 100_000,
-					value: currentPlayheadUs,
-				}}
-			/>
+			{editableTimecode ? (
+				<InlineEditableValue
+					ariaLabel="Seek preview time"
+					buttonClassName="preview-video-time preview-video-time-button"
+					disabled={durationUs <= 0}
+					displayValue={formatMediaTime(currentPlayheadUs)}
+					inputClassName="preview-video-time preview-video-time-input"
+					onCommit={(rawValue) => {
+						const parsed = parseMediaTimeInput(rawValue);
+						if (parsed === null) return;
+						onSeek(clamp(parsed, 0, durationUs));
+					}}
+					scrub={{
+						coarseStep: 1_000_000,
+						defaultValue: 0,
+						finePixelsPerStep: 8,
+						fineStep: fineStepUs,
+						formatValue: formatMediaTime,
+						max: durationUs,
+						min: 0,
+						onScrubCancel: onSeek,
+						onScrubChange: onPreviewSeek ?? onSeek,
+						onScrubCommit: onSeek,
+						parseValue: parseMediaTimeInput,
+						pixelsPerStep: 4,
+						step: 100_000,
+						value: currentPlayheadUs,
+					}}
+				/>
+			) : (
+				<span className="preview-video-time">
+					{formatMediaTime(currentPlayheadUs)}
+				</span>
+			)}
 			<Slider.Root
 				className="preview-video-slider"
 				label="Seek preview"
+				disabled={durationUs <= 0}
 				max={durationUs}
 				min={0}
 				onValueChange={onSeek}

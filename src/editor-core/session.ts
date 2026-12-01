@@ -236,7 +236,7 @@ export function editorSessionReducer(
 					status: "reviewing",
 				},
 				importEnabled: false,
-				outputSettings: createDefaultOutputSettings(),
+				outputSettings: createDefaultOutputSettings(action.asset),
 				selection: action.selection,
 				runtime: state.runtime,
 				status: "ready",

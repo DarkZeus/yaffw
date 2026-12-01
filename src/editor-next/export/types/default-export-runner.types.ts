@@ -17,7 +17,6 @@ export type DefaultExportRunnerRequest = {
 export type DefaultExportRunnerResult = {
 	blob: Blob;
 	fileName?: string;
-	mimeType?: string;
 };
 
 export type DefaultExportRunner = {

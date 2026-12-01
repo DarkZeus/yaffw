@@ -6,14 +6,17 @@ import { evaluateRuntimeSupport } from "@/editor-core/runtime-capabilities";
 import { EditorNextRouteTestHarness } from "./editor-next-route-test-harness";
 
 const supportedRuntime = evaluateRuntimeSupport({
+	audioDecoder: true,
+	audioEncoder: true,
 	fileApi: true,
 	mediaSource: true,
 	objectUrl: true,
+	offlineAudioContext: true,
 	videoDecoder: true,
 	videoEncoder: true,
 });
 
-const idlePrompt = "Drop your video or click to browse";
+const idlePrompt = "Drop a video or audio file or click to browse";
 
 afterEach(cleanup);
 
@@ -83,9 +86,69 @@ it("uses the first file for feedback and imports it once after an unsupported dr
 	expect(
 		drag("drop", zone, fileTransfer([video.type, text.type], [video, text])),
 	).toBe(false);
-	expect(heading.textContent).toBe("Opening video…");
+	expect(heading.textContent).toBe("Opening file…");
 	expect(inspectLocalAsset).toHaveBeenCalledExactlyOnceWith(
 		expect.objectContaining({ source: video }),
+		expect.anything(),
+	);
+});
+
+it("accepts audio MIME types and audio file extensions alongside video files", () => {
+	const inspectLocalAsset = vi.fn(() => new Promise<never>(() => {}));
+	render(
+		<EditorNextRouteTestHarness
+			initialRuntime={supportedRuntime}
+			inspectLocalAsset={inspectLocalAsset}
+		/>,
+	);
+	const input = screen.getByLabelText("Local media file") as HTMLInputElement;
+	expect(input.accept).toContain("audio/*");
+	expect(input.accept).toContain(".wav");
+	expect(input.accept).toContain(".mp3");
+	expect(input.accept).toContain(".m4a");
+	expect(input.accept).toContain(".aac");
+	expect(input.accept).toContain(".flac");
+	expect(input.accept).toContain(".ogg");
+	expect(input.accept).toContain(".opus");
+
+	const zone = screen.getByTestId("editor-next-drop-zone");
+	const heading = screen.getByText(idlePrompt);
+	const audio = new File(["audio"], "podcast.wav", { type: "audio/wav" });
+	const acceptedAudio = fileTransfer([audio.type]);
+
+	drag("dragenter", zone, acceptedAudio);
+	drag("dragover", zone, acceptedAudio);
+	expect(heading.textContent).toBe("Release to open");
+	expect(acceptedAudio.dropEffect).toBe("copy");
+
+	expect(drag("drop", zone, fileTransfer([audio.type], [audio]))).toBe(false);
+	expect(heading.textContent).toBe("Opening file…");
+	expect(inspectLocalAsset).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ source: audio }),
+		expect.anything(),
+	);
+});
+
+it("accepts audio files with generic MIME type by extension on drop", () => {
+	const inspectLocalAsset = vi.fn(() => new Promise<never>(() => {}));
+	render(
+		<EditorNextRouteTestHarness
+			initialRuntime={supportedRuntime}
+			inspectLocalAsset={inspectLocalAsset}
+		/>,
+	);
+	const zone = screen.getByTestId("editor-next-drop-zone");
+	const heading = screen.getByText(idlePrompt);
+	const genericOpus = new File(["audio"], "NOTES.OPUS", {
+		type: "application/octet-stream",
+	});
+
+	drag("dragenter", zone, fileTransfer([genericOpus.type]));
+	expect(heading.textContent).toBe("Release to check file type");
+	drag("drop", zone, fileTransfer([genericOpus.type], [genericOpus]));
+	expect(heading.textContent).toBe("Opening file…");
+	expect(inspectLocalAsset).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ source: genericOpus }),
 		expect.anything(),
 	);
 });
@@ -117,7 +180,7 @@ it("defers unrecognized file metadata until the filename is available on drop", 
 	expect(heading.textContent).toBe("Release to check file type");
 	expect(transfer.dropEffect).toBe("copy");
 	drag("drop", zone, fileTransfer([genericVideo.type], [genericVideo]));
-	expect(heading.textContent).toBe("Opening video…");
+	expect(heading.textContent).toBe("Opening file…");
 });
 
 function fileTransfer(mimeTypes: string[], files: File[] = []) {

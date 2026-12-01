@@ -117,21 +117,25 @@ describe("Preview shortcut ownership", () => {
 		fireEvent.keyDown(slider, { code: "ArrowRight" });
 		expect(commands.onSeekBy).not.toHaveBeenCalled();
 
-		// Pointer interaction on slider blurs it on pointerup.
+		// Pointer interaction on slider blurs it after pointerup.
 		fireEvent.pointerDown(slider);
 		fireEvent.pointerUp(window);
-		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(document.activeElement).not.toBe(slider);
 		fireEvent.keyDown(window, { code: "ArrowRight" });
 		expect(commands.onSeekBy).toHaveBeenCalledTimes(1);
 
-		// 2. Button (e.g. Mute / Loop / Step): pointer click releases focus so Space plays.
+		// 2. Button (e.g. Mute / Loop / Step): does not blur between pointerup and
+		// click (so onBlur-dismissed menus still receive click), then releases focus
+		// so Space plays.
 		const button = document.createElement("button");
 		document.body.append(button);
 		button.focus();
 		fireEvent.pointerDown(button);
 		fireEvent.pointerUp(window);
 		await Promise.resolve();
+		expect(document.activeElement).toBe(button);
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(document.activeElement).not.toBe(button);
 		fireEvent.keyDown(window, { code: "Space" });
 		expect(commands.onTogglePlayback).toHaveBeenCalledTimes(2);
@@ -143,7 +147,7 @@ describe("Preview shortcut ownership", () => {
 		select.focus();
 		fireEvent.pointerDown(select);
 		fireEvent.pointerUp(window);
-		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(document.activeElement).toBe(select);
 		fireEvent.change(select);
 		await new Promise((resolve) => setTimeout(resolve, 0));
@@ -156,7 +160,7 @@ describe("Preview shortcut ownership", () => {
 		textInput.focus();
 		fireEvent.pointerDown(textInput);
 		fireEvent.pointerUp(window);
-		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(document.activeElement).toBe(textInput);
 		fireEvent.keyDown(textInput, { code: "Space" });
 		expect(commands.onTogglePlayback).toHaveBeenCalledTimes(2);

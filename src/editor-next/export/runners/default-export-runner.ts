@@ -5,18 +5,28 @@ import {
 	BlobSource,
 	BufferTarget,
 	Conversion,
+	ConversionCanceledError,
+	type ConversionVideoOptions,
+	type DiscardedTrack,
 	Input,
 	Output,
 	type VideoCodec,
 } from "mediabunny";
-import type { ResolvedOutputPlan } from "@/editor-core/model";
-import { renderBrowserAudioMix } from "../../audio/engine/browser-audio-mix";
+import {
+	type ResolvedOutputPlan,
+	isAudioOnlyOutputPlan,
+} from "@/editor-core/model";
+import {
+	canStreamCopySingleAudioTrack,
+	openBrowserAudioMixStream,
+} from "../../audio/engine/browser-audio-mix";
 import {
 	type DisposableMediaCleanup,
 	type DisposableMediaWorkScope,
 	createDisposableMediaCleanup,
 	withDisposableMediaWorkScope,
 } from "../../media-work/scopes/disposable-media-work-scope";
+import { ensureAudioCodecRegistered } from "../adapters/mediabunny-audio-encoders";
 import {
 	toMediabunnyAudioQuality,
 	toMediabunnyQuality,
@@ -42,7 +52,9 @@ export const browserDefaultExportRunner: DefaultExportRunner = {
 export function isDefaultExportCancelledError(error: unknown): boolean {
 	return (
 		error instanceof DefaultExportCancelledError ||
-		(error instanceof Error && error.name === "AbortError")
+		error instanceof ConversionCanceledError ||
+		(error instanceof Error &&
+			(error.name === "AbortError" || error.name === "ConversionCanceledError"))
 	);
 }
 
@@ -57,63 +69,13 @@ async function runBrowserDefaultExport({
 	throwIfAborted(signal);
 	onProgress({ phase: "preparing" });
 
-	let mixedAudioOutput: MixedAudioOutput | undefined;
-
-	if (resolvedOutput.audioCodec) {
-		onProgress({ phase: "preparing", message: "Preparing audio mix." });
-		const mixedAudio = await renderBrowserAudioMix({
-			audioMix,
-			selection,
-			signal,
-			source,
-		});
-
-		if (mixedAudio) {
-			mixedAudioOutput = {
-				audioBuffer: mixedAudio,
-				audioCodec: resolvedOutput.audioCodec as AudioCodec,
-				audioQuality: toMediabunnyAudioQuality({
-					codec: resolvedOutput.audioCodec as AudioCodec,
-					quality: resolvedOutput.audioQuality,
-				}),
-			};
-		}
-	}
-
-	return runBrowserMediaExport({
-		mixedAudioOutput,
-		onProgress,
-		resolvedOutput,
-		selection,
-		signal,
-		source,
-	});
-}
-
-type MixedAudioOutput = {
-	audioBuffer: AudioBuffer;
-	audioCodec: AudioCodec;
-	audioQuality: ConstructorParameters<typeof AudioBufferSource>[0]["quality"];
-};
-
-async function runBrowserMediaExport({
-	mixedAudioOutput,
-	onProgress,
-	resolvedOutput,
-	selection,
-	signal,
-	source,
-}: Pick<
-	DefaultExportRunnerRequest,
-	"onProgress" | "selection" | "signal" | "source"
-> & {
-	mixedAudioOutput?: MixedAudioOutput;
-	resolvedOutput: ResolvedOutputPlan;
-}): Promise<DefaultExportRunnerResult> {
 	return withDisposableMediaWorkScope(async (scope) => {
-		const mediabunnyVideoQuality = toMediabunnyQuality(
-			resolvedOutput.videoQuality,
-		);
+		const audioOnlyOutput = isAudioOnlyOutputPlan(resolvedOutput);
+		if (resolvedOutput.audioCodec) {
+			await ensureAudioCodecRegistered(resolvedOutput.audioCodec);
+			throwIfAborted(signal);
+		}
+
 		const input = scope.registerDisposable(
 			new Input({
 				formats: ALL_FORMATS,
@@ -122,137 +84,502 @@ async function runBrowserMediaExport({
 				}),
 			}),
 		);
-		const target = new BufferTarget();
-		const output = new Output({
-			format: createMediabunnyOutputFormat(
-				resolvedOutput.container.id,
-				mixedAudioOutput ? { fastStart: true } : {},
-			),
-			target,
-		});
-		const outputCleanup = registerCancellableUntilSettled(scope, output);
-		const conversion = await Conversion.init({
-			audio: { discard: true },
-			...(mixedAudioOutput ? { composable: true } : {}),
-			// Copied video must keep the Selection-relative timeline because the
-			// mixed audio is a separate zero-based source outside this Conversion.
-			copy: { shiftTolerance: 0 },
+
+		const copyableAudioTrack = await canStreamCopySingleAudioTrack({
+			audioMix,
 			input,
-			output,
-			showWarnings: false,
-			trim: {
-				end: selection.endUs / 1_000_000,
-				start: selection.startUs / 1_000_000,
-			},
-			video: {
-				codec: resolvedOutput.videoCodec as VideoCodec,
-				...(mediabunnyVideoQuality === undefined
-					? {}
-					: { quality: mediabunnyVideoQuality }),
-				...(resolvedOutput.resolution?.kind === "target-dimensions"
-					? {
-							height: resolvedOutput.resolution.height,
-							width: resolvedOutput.resolution.width,
-							fit: "fill" as const,
-						}
-					: {}),
-			},
+			resolvedOutput,
+			selection,
+			signal,
 		});
-		const conversionCleanup = registerCancellableUntilSettled(
-			scope,
-			conversion,
-		);
-
-		if (
-			mixedAudioOutput &&
-			!conversion.utilizedTracks.some((track) => track.type === "video")
-		) {
-			throw new Error(
-				"Default export Conversion could not utilize a video track.",
-			);
-		}
-
-		const audioSource = mixedAudioOutput
-			? new AudioBufferSource({
-					codec: mixedAudioOutput.audioCodec,
-					...(mixedAudioOutput.audioQuality === undefined
-						? {}
-						: { quality: mixedAudioOutput.audioQuality }),
-				})
-			: undefined;
-		const closeAudioSource = audioSource
-			? registerClosableCleanup(scope, audioSource)
-			: undefined;
-		if (audioSource) {
-			output.addAudioTrack(audioSource, { name: "Mixed audio" });
-		}
-
 		throwIfAborted(signal);
-		conversion.onProgress = (completedRatio) => {
-			onProgress({
-				completedRatio: Math.max(0, Math.min(completedRatio, 1)),
-				phase: completedRatio >= 1 ? "muxing" : "encoding",
-			});
-		};
 
-		if (mixedAudioOutput && audioSource && closeAudioSource) {
-			const cancelUnsettledOutputWork = async () => {
-				await Promise.all([conversionCleanup.cancel(), outputCleanup.cancel()]);
-			};
-			await raceWithAbort(output.start(), signal, cancelUnsettledOutputWork);
-			await raceWithAbort(
-				Promise.all([
-					conversion.execute(),
-					addMixedAudioBufferToSource({
-						audioBuffer: mixedAudioOutput.audioBuffer,
-						closeSource: closeAudioSource,
-						source: audioSource,
-					}),
-				]),
+		if (copyableAudioTrack) {
+			return runDirectConversionExport({
+				audioOnlyOutput,
+				copyAudioTrackId: String(copyableAudioTrack.id),
+				input,
+				onProgress,
+				resolvedOutput,
+				scope,
+				selection,
 				signal,
-				cancelUnsettledOutputWork,
-			);
-			conversionCleanup.markSettled();
-			onProgress({ completedRatio: 1, phase: "finalizing" });
-			await raceWithAbort(output.finalize(), signal, () =>
-				outputCleanup.cancel(),
-			);
-			outputCleanup.markSettled();
-		} else {
-			await raceWithAbort(conversion.execute(), signal, () =>
-				conversionCleanup.cancel(),
-			);
-			conversionCleanup.markSettled();
-			outputCleanup.markSettled();
-			onProgress({ completedRatio: 1, phase: "finalizing" });
+			});
 		}
 
-		if (!target.buffer) {
-			throw new Error(
-				"Default export failed before producing generated media.",
-			);
+		if (resolvedOutput.audioCodec) {
+			onProgress({ phase: "preparing", message: "Preparing audio mix." });
+			const audioCodec = resolvedOutput.audioCodec as AudioCodec;
+			const audioQuality = toMediabunnyAudioQuality({
+				codec: audioCodec,
+				quality: resolvedOutput.audioQuality,
+			});
+			const audioStream = await openBrowserAudioMixStream({
+				audioCodec,
+				audioMix,
+				audioQuality,
+				input,
+				selection,
+				signal,
+			});
+			throwIfAborted(signal);
+
+			if (audioStream) {
+				scope.registerCleanup(() => audioStream.dispose());
+				if (audioOnlyOutput) {
+					return runAudioOnlyMixedExport({
+						audioCodec,
+						audioQuality,
+						audioStream,
+						input,
+						onProgress,
+						resolvedOutput,
+						scope,
+						selection,
+						signal,
+					});
+				}
+				return runPacedMixedExport({
+					audioCodec,
+					audioQuality,
+					audioStream,
+					input,
+					onProgress,
+					resolvedOutput,
+					scope,
+					selection,
+					signal,
+				});
+			}
+
+			if (audioOnlyOutput) {
+				throw new Error(
+					"Audio-only export requires at least one included audio track.",
+				);
+			}
+		} else if (audioOnlyOutput) {
+			throw new Error("Audio-only export requires a resolved audio codec.");
 		}
 
-		const mimeType = resolvedOutput.container.mimeType;
-
-		return {
-			blob: new Blob([target.buffer], { type: mimeType }),
-			mimeType,
-		};
+		return runDirectConversionExport({
+			audioOnlyOutput: false,
+			copyAudioTrackId: null,
+			input,
+			onProgress,
+			resolvedOutput,
+			scope,
+			selection,
+			signal,
+		});
 	});
 }
 
-async function addMixedAudioBufferToSource({
-	audioBuffer,
-	closeSource,
-	source,
+async function runDirectConversionExport({
+	audioOnlyOutput,
+	copyAudioTrackId,
+	input,
+	onProgress,
+	resolvedOutput,
+	scope,
+	selection,
+	signal,
 }: {
-	audioBuffer: AudioBuffer;
-	closeSource: DisposableMediaCleanup;
-	source: AudioBufferSource;
-}) {
-	await source.add(audioBuffer);
-	await closeSource();
+	audioOnlyOutput: boolean;
+	copyAudioTrackId: string | null;
+	input: Input;
+	onProgress: DefaultExportRunnerRequest["onProgress"];
+	resolvedOutput: ResolvedOutputPlan;
+	scope: DisposableMediaWorkScope;
+	selection: DefaultExportRunnerRequest["selection"];
+	signal: AbortSignal;
+}): Promise<DefaultExportRunnerResult> {
+	const target = new BufferTarget();
+	const output = new Output({
+		format: createMediabunnyOutputFormat(resolvedOutput.container.id),
+		target,
+	});
+	const outputCleanup = registerCancellableUntilSettled(scope, output);
+	const videoOptions = audioOnlyOutput
+		? undefined
+		: createVideoConversionOptions(resolvedOutput);
+	const conversion = await Conversion.init({
+		audio: copyAudioTrackId
+			? (track) =>
+					String(track.id) === copyAudioTrackId
+						? { codec: resolvedOutput.audioCodec as AudioCodec }
+						: { discard: true }
+			: { discard: true },
+		copy: { shiftTolerance: 0 },
+		input,
+		output,
+		showWarnings: false,
+		trim: {
+			end: selection.endUs / 1_000_000,
+			start: selection.startUs / 1_000_000,
+		},
+		video:
+			audioOnlyOutput || !videoOptions
+				? { discard: true }
+				: (_track, index) => (index === 1 ? videoOptions : { discard: true }),
+	});
+	const conversionCleanup = registerCancellableUntilSettled(scope, conversion);
+
+	assertConversionValid(conversion, {
+		requireAudio: copyAudioTrackId !== null,
+		requireVideo: !audioOnlyOutput,
+	});
+
+	throwIfAborted(signal);
+	conversion.onProgress = (completedRatio) => {
+		const clamped = Math.max(0, Math.min(completedRatio, 1));
+		onProgress({
+			completedRatio: clamped,
+			phase: clamped >= 1 ? "finalizing" : "encoding",
+		});
+	};
+
+	await runCancellable(conversion.execute(), signal, () =>
+		conversionCleanup.cancel(),
+	);
+	conversionCleanup.markSettled();
+	outputCleanup.markSettled();
+
+	return createRunnerResult(target, resolvedOutput);
+}
+
+async function runAudioOnlyMixedExport({
+	audioCodec,
+	audioQuality,
+	audioStream,
+	input,
+	onProgress,
+	resolvedOutput,
+	scope,
+	selection,
+	signal,
+}: {
+	audioCodec: AudioCodec;
+	audioQuality: ConstructorParameters<typeof AudioBufferSource>[0]["quality"];
+	audioStream: NonNullable<
+		Awaited<ReturnType<typeof openBrowserAudioMixStream>>
+	>;
+	input: Input;
+	onProgress: DefaultExportRunnerRequest["onProgress"];
+	resolvedOutput: ResolvedOutputPlan;
+	scope: DisposableMediaWorkScope;
+	selection: DefaultExportRunnerRequest["selection"];
+	signal: AbortSignal;
+}): Promise<DefaultExportRunnerResult> {
+	const target = new BufferTarget();
+	const output = new Output({
+		format: createMediabunnyOutputFormat(resolvedOutput.container.id, {
+			fastStart: true,
+		}),
+		target,
+	});
+	const outputCleanup = registerCancellableUntilSettled(scope, output);
+	await copyMetadataTagsToComposableOutput(input, output);
+
+	const audioSource = new AudioBufferSource({
+		codec: audioCodec,
+		...(audioQuality === undefined ? {} : { quality: audioQuality }),
+	});
+	const closeAudioSource = registerClosableCleanup(scope, audioSource);
+	output.addAudioTrack(audioSource, { name: "Mixed audio" });
+
+	throwIfAborted(signal);
+	const selectionDurationSeconds = Math.max(
+		1e-6,
+		(selection.endUs - selection.startUs) / 1_000_000,
+	);
+	let lastReportedRatio = 0;
+
+	await runCancellable(output.start(), signal, () => outputCleanup.cancel());
+
+	let window = await audioStream.readNextWindow();
+	while (window) {
+		throwIfAborted(signal);
+		const windowEndOutputSeconds = window.endOutputSeconds;
+		await runCancellable(audioSource.add(window.audioBuffer), signal, () =>
+			outputCleanup.cancel(),
+		);
+		lastReportedRatio = Math.max(
+			lastReportedRatio,
+			Math.min(0.99, windowEndOutputSeconds / selectionDurationSeconds),
+		);
+		onProgress({
+			completedRatio: lastReportedRatio,
+			phase: "encoding",
+		});
+		window = await audioStream.readNextWindow();
+	}
+
+	await closeAudioSource();
+
+	onProgress({ completedRatio: 1, phase: "finalizing" });
+	await runCancellable(output.finalize(), signal, () => outputCleanup.cancel());
+	outputCleanup.markSettled();
+
+	return createRunnerResult(target, resolvedOutput);
+}
+
+async function runPacedMixedExport({
+	audioCodec,
+	audioQuality,
+	audioStream,
+	input,
+	onProgress,
+	resolvedOutput,
+	scope,
+	selection,
+	signal,
+}: {
+	audioCodec: AudioCodec;
+	audioQuality: ConstructorParameters<typeof AudioBufferSource>[0]["quality"];
+	audioStream: NonNullable<
+		Awaited<ReturnType<typeof openBrowserAudioMixStream>>
+	>;
+	input: Input;
+	onProgress: DefaultExportRunnerRequest["onProgress"];
+	resolvedOutput: ResolvedOutputPlan;
+	scope: DisposableMediaWorkScope;
+	selection: DefaultExportRunnerRequest["selection"];
+	signal: AbortSignal;
+}): Promise<DefaultExportRunnerResult> {
+	const target = new BufferTarget();
+	const output = new Output({
+		format: createMediabunnyOutputFormat(resolvedOutput.container.id, {
+			fastStart: true,
+		}),
+		target,
+	});
+	const outputCleanup = registerCancellableUntilSettled(scope, output);
+	const videoOptions = createVideoConversionOptions(resolvedOutput);
+	const conversion = await Conversion.init({
+		audio: { discard: true },
+		composable: true,
+		// Copied video must keep the Selection-relative timeline because the
+		// mixed audio is a separate zero-based source outside this Conversion.
+		copy: { shiftTolerance: 0 },
+		input,
+		output,
+		showWarnings: false,
+		trim: {
+			end: selection.endUs / 1_000_000,
+			start: selection.startUs / 1_000_000,
+		},
+		video: (_track, index) => (index === 1 ? videoOptions : { discard: true }),
+	});
+	const conversionCleanup = registerCancellableUntilSettled(scope, conversion);
+
+	assertConversionValid(conversion, {
+		requireAudio: false,
+		requireVideo: true,
+	});
+	await copyMetadataTagsToComposableOutput(input, output);
+
+	const audioSource = new AudioBufferSource({
+		codec: audioCodec,
+		...(audioQuality === undefined ? {} : { quality: audioQuality }),
+	});
+	const closeAudioSource = registerClosableCleanup(scope, audioSource);
+	output.addAudioTrack(audioSource, { name: "Mixed audio" });
+
+	throwIfAborted(signal);
+	const selectionDurationSeconds = Math.max(
+		1e-6,
+		(selection.endUs - selection.startUs) / 1_000_000,
+	);
+	let progressCeiling = 1 / Math.max(1, audioStream.windowCount);
+	let lastReportedRatio = 0;
+
+	conversion.onProgress = (completedRatio) => {
+		const clamped = Math.max(
+			lastReportedRatio,
+			Math.min(completedRatio, progressCeiling, 0.99),
+		);
+		lastReportedRatio = clamped;
+		onProgress({
+			completedRatio: clamped,
+			phase: "encoding",
+		});
+	};
+
+	const cancelUnsettledOutputWork = async () => {
+		await Promise.allSettled([
+			conversionCleanup.cancel(),
+			outputCleanup.cancel(),
+		]);
+	};
+
+	await runCancellable(output.start(), signal, cancelUnsettledOutputWork);
+
+	let window = await audioStream.readNextWindow();
+	while (window) {
+		throwIfAborted(signal);
+		const windowEndOutputSeconds = window.endOutputSeconds;
+		progressCeiling = Math.min(
+			0.99,
+			windowEndOutputSeconds / selectionDurationSeconds,
+		);
+		const windowBuffer = window.audioBuffer;
+		await runParallelCancellable(
+			[
+				conversion.execute({ until: windowEndOutputSeconds }),
+				audioSource.add(windowBuffer),
+			],
+			signal,
+			cancelUnsettledOutputWork,
+		);
+		lastReportedRatio = Math.max(lastReportedRatio, progressCeiling);
+		onProgress({
+			completedRatio: lastReportedRatio,
+			phase: "encoding",
+		});
+		window = await audioStream.readNextWindow();
+	}
+
+	await closeAudioSource();
+	await runCancellable(conversion.execute(), signal, cancelUnsettledOutputWork);
+	conversionCleanup.markSettled();
+
+	onProgress({ completedRatio: 1, phase: "finalizing" });
+	await runCancellable(output.finalize(), signal, () => outputCleanup.cancel());
+	outputCleanup.markSettled();
+
+	return createRunnerResult(target, resolvedOutput);
+}
+
+function createVideoConversionOptions(
+	resolvedOutput: ResolvedOutputPlan,
+): ConversionVideoOptions {
+	const mediabunnyVideoQuality = toMediabunnyQuality(
+		resolvedOutput.videoQuality,
+	);
+	return {
+		codec: resolvedOutput.videoCodec as VideoCodec,
+		...(mediabunnyVideoQuality === undefined
+			? {}
+			: { quality: mediabunnyVideoQuality }),
+		...(resolvedOutput.resolution?.kind === "target-dimensions"
+			? {
+					height: resolvedOutput.resolution.height,
+					width: resolvedOutput.resolution.width,
+					fit: "fill" as const,
+				}
+			: {}),
+	};
+}
+
+function assertConversionValid(
+	conversion: Conversion,
+	{
+		requireAudio,
+		requireVideo = true,
+	}: { requireAudio: boolean; requireVideo?: boolean },
+) {
+	const hasVideo = conversion.utilizedTracks.some(
+		(track) => track.type === "video",
+	);
+	const hasAudio = conversion.utilizedTracks.some(
+		(track) => track.type === "audio",
+	);
+	if (
+		conversion.isValid !== false &&
+		(!requireVideo || hasVideo) &&
+		(!requireAudio || hasAudio)
+	) {
+		return;
+	}
+
+	const relevantDiscards = (conversion.discardedTracks ?? []).filter(
+		(entry) => entry.reason !== "discarded_by_user",
+	);
+	if (relevantDiscards.length > 0) {
+		throw new Error(formatDiscardedTracksError(relevantDiscards));
+	}
+	if (requireVideo && !hasVideo) {
+		throw new Error(
+			"Default export Conversion could not utilize a video track.",
+		);
+	}
+	if (requireAudio && !hasAudio) {
+		throw new Error(
+			"Default export Conversion could not utilize the included audio track.",
+		);
+	}
+	throw new Error(
+		"Default export Conversion could not produce a valid output.",
+	);
+}
+
+function formatDiscardedTracksError(discarded: DiscardedTrack[]): string {
+	const details = discarded.map((entry) => {
+		const requestedCodec = entry.trackOptions?.codec;
+		switch (entry.reason) {
+			case "no_encodable_target_codec":
+				return requestedCodec
+					? `this browser cannot encode ${entry.track.type} as '${requestedCodec}'`
+					: `this browser cannot encode a compatible ${entry.track.type} codec`;
+			case "undecodable_source_codec":
+				return `the source ${entry.track.type} track cannot be decoded in this browser`;
+			case "unknown_source_codec":
+				return `the source ${entry.track.type} track uses an unrecognized codec`;
+			default:
+				return `${entry.track.type} track was discarded (${entry.reason})`;
+		}
+	});
+	return `Export could not start: ${details.join("; ")}.`;
+}
+
+async function copyMetadataTagsToComposableOutput(
+	input: Input,
+	output: Output,
+) {
+	if (
+		typeof input.getMetadataTags !== "function" ||
+		typeof output.setMetadataTags !== "function"
+	) {
+		return;
+	}
+	try {
+		const [rawInputTags, inputFormat] = await Promise.all([
+			input.getMetadataTags(),
+			typeof input.getFormat === "function" ? input.getFormat() : null,
+		]);
+		if (!rawInputTags) {
+			return;
+		}
+		const outputTags = { ...rawInputTags };
+		delete outputTags.creationTime;
+		if (
+			inputFormat &&
+			inputFormat.mimeType !== output.format.mimeType &&
+			outputTags.raw
+		) {
+			delete outputTags.raw;
+		}
+		if (Object.keys(outputTags).length > 0) {
+			output.setMetadataTags(outputTags);
+		}
+	} catch {
+		// Preserving optional container metadata tags should not block export.
+	}
+}
+
+function createRunnerResult(
+	target: BufferTarget,
+	resolvedOutput: ResolvedOutputPlan,
+): DefaultExportRunnerResult {
+	if (!target.buffer) {
+		throw new Error("Default export failed before producing generated media.");
+	}
+
+	return {
+		blob: new Blob([target.buffer], {
+			type: resolvedOutput.container.mimeType,
+		}),
+	};
 }
 
 function throwIfAborted(signal: AbortSignal) {
@@ -261,15 +588,40 @@ function throwIfAborted(signal: AbortSignal) {
 	}
 }
 
-function raceWithAbort<T>(
+async function runParallelCancellable(
+	promises: readonly Promise<unknown>[],
+	signal: AbortSignal,
+	cancel: DisposableMediaCleanup,
+): Promise<void> {
+	try {
+		await runCancellable(Promise.all(promises), signal, cancel);
+	} catch (error) {
+		if (!isDefaultExportCancelledError(error)) {
+			await Promise.resolve()
+				.then(cancel)
+				.catch(() => {});
+			await Promise.race([
+				Promise.allSettled(promises),
+				new Promise((done) => globalThis.setTimeout(done, 50)),
+			]);
+		}
+		throw error;
+	}
+}
+
+function runCancellable<T>(
 	work: Promise<T>,
 	signal: AbortSignal,
 	cancel: DisposableMediaCleanup,
 ): Promise<T> {
 	if (signal.aborted) {
-		return Promise.resolve(cancel()).then(() => {
-			throw new DefaultExportCancelledError();
-		});
+		return Promise.resolve()
+			.then(cancel)
+			.catch(() => {})
+			.then(() => work.catch(() => {}))
+			.then(() => {
+				throw new DefaultExportCancelledError();
+			});
 	}
 
 	return new Promise<T>((resolve, reject) => {
@@ -284,6 +636,15 @@ function raceWithAbort<T>(
 			const rejectCancelled = () => reject(new DefaultExportCancelledError());
 			void Promise.resolve()
 				.then(cancel)
+				.catch(() => {})
+				.then(() =>
+					// Give cancelled work a brief chance to settle cleanly, without hanging
+					// forever if an underlying promise never resolves after cancel().
+					Promise.race([
+						work.catch(() => {}),
+						new Promise((done) => globalThis.setTimeout(done, 50)),
+					]),
+				)
 				.then(rejectCancelled, rejectCancelled);
 		}
 

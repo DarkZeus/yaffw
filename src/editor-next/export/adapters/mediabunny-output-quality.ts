@@ -1,5 +1,6 @@
 import { type AudioCodec, Quality } from "mediabunny";
 import type { ResolvedOutputQuality } from "@/editor-core/output-settings";
+import { isLosslessOrUncompressedAudioCodec } from "./mediabunny-audio-encoders";
 
 export function toMediabunnyQuality(
 	quality: Exclude<ResolvedOutputQuality, { kind: "invalid" }>,
@@ -15,6 +16,15 @@ export function toMediabunnyQuality(
 	return new Quality(quality.quality);
 }
 
+export function isAudioQualityApplicableForCodec(
+	codec: string | undefined,
+): boolean {
+	if (!codec) {
+		return true;
+	}
+	return !isLosslessOrUncompressedAudioCodec(codec);
+}
+
 export function toMediabunnyAudioQuality({
 	codec,
 	quality,
@@ -22,14 +32,14 @@ export function toMediabunnyAudioQuality({
 	codec: AudioCodec;
 	quality: Exclude<ResolvedOutputQuality, { kind: "invalid" }>;
 }): Quality | undefined {
+	if (isLosslessOrUncompressedAudioCodec(codec)) {
+		return undefined;
+	}
+
 	const requestedQuality = toMediabunnyQuality(quality);
-	if (
-		requestedQuality !== undefined ||
-		codec === "flac" ||
-		codec.startsWith("pcm-")
-	) {
+	if (requestedQuality !== undefined) {
 		return requestedQuality;
 	}
 
-	return new Quality("medium");
+	return new Quality("high");
 }

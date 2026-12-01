@@ -16,6 +16,8 @@ import {
 } from "react-resizable-panels";
 import { useWorkspacePointer } from "./use-workspace-pointer";
 import {
+	type AudioWorkbenchInspectorPanels,
+	type EditingPanel,
 	type WorkbenchInspectorPanels,
 	type WorkbenchLayoutModel,
 	type WorkbenchPanelId,
@@ -54,24 +56,47 @@ const workspaceClasses = {
 };
 
 /** Workspace owns placement; preview and editing state stay with their adapters. */
-export function EditorWorkbenchLayout({
-	viewer,
-	transport,
-	selection,
-	inspector,
-}: {
-	viewer: ReactNode;
-	transport: ReactNode;
-	selection: ReactNode;
-	inspector?: WorkbenchInspectorPanels;
-}) {
+export function EditorWorkbenchLayout(
+	props:
+		| {
+				viewer: ReactNode;
+				transport: ReactNode;
+				selection: ReactNode;
+				timeline?: never;
+				inspector?: WorkbenchInspectorPanels;
+				audioInspector?: never;
+		  }
+		| {
+				viewer: ReactNode;
+				transport: ReactNode;
+				timeline: ReactNode;
+				selection?: never;
+				inspector?: WorkbenchInspectorPanels;
+				audioInspector?: never;
+		  }
+		| {
+				viewer?: never;
+				transport: ReactNode;
+				timeline: ReactNode;
+				selection?: never;
+				inspector?: never;
+				audioInspector: AudioWorkbenchInspectorPanels;
+		  },
+) {
+	const { viewer, transport, selection, timeline, inspector, audioInspector } =
+		props;
 	const narrow = useSyncExternalStore(
 		subscribeToViewport,
 		isNarrow,
 		() => false,
 	);
 	const viewport = narrow ? "narrow" : "desktop";
-	const withInspector = !!inspector;
+	const editingPanel: EditingPanel = audioInspector
+		? "audio-timeline"
+		: timeline !== undefined
+			? "timeline"
+			: "selection";
+	const withInspector = Boolean(inspector || audioInspector);
 	const workspaceRef = useWorkspaceRef<null>();
 	const workspaceElement = useRef<HTMLDivElement>(null);
 	const cancelWorkspacePointer = useWorkspacePointer(workspaceElement, !narrow);
@@ -114,12 +139,12 @@ export function EditorWorkbenchLayout({
 		};
 	}, [narrow]);
 	const [initial] = useState(() => {
-		const desktop = readWorkbenchLayout(withInspector);
+		const desktop = readWorkbenchLayout(withInspector, editingPanel);
 		return {
 			viewport,
 			desktop,
 			model: narrow
-				? createNarrowWorkbenchLayout(withInspector, desktop)
+				? createNarrowWorkbenchLayout(withInspector, desktop, editingPanel)
 				: desktop,
 		};
 	});
@@ -128,8 +153,23 @@ export function EditorWorkbenchLayout({
 		desktop: initial.desktop,
 	});
 	const panels = useMemo(
-		() => ({ preview: viewer, transport, selection, ...inspector }),
-		[viewer, transport, selection, inspector],
+		() => ({
+			...(viewer !== undefined ? { preview: viewer } : {}),
+			transport,
+			[editingPanel === "selection" ? "selection" : "timeline"]:
+				timeline ?? selection,
+			...inspector,
+			...audioInspector,
+		}),
+		[
+			viewer,
+			transport,
+			timeline,
+			selection,
+			editingPanel,
+			inspector,
+			audioInspector,
+		],
 	);
 
 	useLayoutEffect(() => {
@@ -140,11 +180,21 @@ export function EditorWorkbenchLayout({
 		// setModel moves the existing portals; switching viewport never remounts media.
 		workspace.setModel(
 			viewport === "narrow"
-				? createNarrowWorkbenchLayout(withInspector, active.desktop)
+				? createNarrowWorkbenchLayout(
+						withInspector,
+						active.desktop,
+						editingPanel,
+					)
 				: active.desktop,
 		);
 		active.viewport = viewport;
-	}, [cancelWorkspacePointer, viewport, withInspector, workspaceRef]);
+	}, [
+		cancelWorkspacePointer,
+		viewport,
+		withInspector,
+		workspaceRef,
+		editingPanel,
+	]);
 
 	function handleModelChange(
 		model: WorkbenchLayoutModel,
@@ -177,11 +227,16 @@ export function EditorWorkbenchLayout({
 				? { ...model, narrowInspectorTab }
 				: model;
 		}
-		saveWorkbenchLayout(active.desktop);
+		saveWorkbenchLayout(active.desktop, editingPanel);
 	}
 
 	return (
-		<WorkbenchPanelsProvider panels={panels} disabled={narrow}>
+		<WorkbenchPanelsProvider
+			panels={panels}
+			disabled={narrow}
+			editingPanel={editingPanel}
+			withInspector={withInspector}
+		>
 			<Workspace
 				aria-label="Editor workbench layout"
 				className="workbench-workspace"

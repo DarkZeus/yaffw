@@ -790,6 +790,77 @@ describe("NativePreviewPlayer", () => {
 		});
 		expect(createObjectURL).toHaveBeenCalledWith(nextSource);
 	});
+
+	it("runs PreviewAudioEngine as sole transport authority for audio-only assets without rendering a <video> or scrub provider", async () => {
+		preparePreviewAudioResourcesMock.mockImplementation(async (request) =>
+			createPreparedPreviewAudioResourcesForRequest(request),
+		);
+		const audioOnlyAsset: ReadyMediaAsset = {
+			...readyAsset,
+			id: "asset-audio-only-player",
+			label: "podcast-take.wav",
+			provenance: {
+				fileName: "podcast-take.wav",
+				mimeType: "audio/wav",
+				sizeBytes: 4_096,
+			},
+			tracks: {
+				audio: [
+					{
+						channels: 2,
+						codec: "pcm-s16",
+						id: "audio-1",
+						kind: "audio",
+						label: "Voice",
+						sampleRate: 48_000,
+					},
+				],
+				video: [],
+			},
+		};
+		const audioSource = new File(["audio"], "podcast-take.wav", {
+			type: "audio/wav",
+		});
+
+		render(
+			<AudioMasterPlayerProbe asset={audioOnlyAsset} source={audioSource} />,
+		);
+
+		await waitFor(() => {
+			expect(adapterMockState.previewAudioEngines).toHaveLength(1);
+		});
+		expect(document.querySelector("video")).toBeNull();
+		expect(scrubPreviewMockState.providers).toHaveLength(0);
+		expect(createObjectURL).not.toHaveBeenCalled();
+		expect(screen.getByTestId("audio-preview-stage")).toBeTruthy();
+
+		const engine = adapterMockState.previewAudioEngines[0]!;
+		fireEvent.click(screen.getByRole("button", { name: "Play" }));
+
+		await waitFor(() => {
+			expect(engine.play).toHaveBeenCalledTimes(1);
+			expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
+		});
+
+		fireEvent.change(screen.getByLabelText("Playback speed"), {
+			target: { value: "1.5" },
+		});
+		expect(engine.setPlaybackRate).toHaveBeenCalledWith(1.5);
+
+		fireEvent.click(
+			screen.getByRole("button", { name: "Seek forward 1 second" }),
+		);
+		expect(engine.setTime).toHaveBeenLastCalledWith(1);
+		expect(screen.getByTestId("audio-stage-timecode").textContent).toBe(
+			"00:00:01.000",
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+		await waitFor(() => {
+			expect(engine.pause).toHaveBeenCalled();
+			expect(screen.getByRole("button", { name: "Play" })).toBeTruthy();
+		});
+	});
 });
 
 const previewSource = new File(["video"], "clip.mp4", { type: "video/mp4" });

@@ -191,6 +191,8 @@
 .workbench-panel-body:is(
 	[data-workbench-panel="media"],
 	[data-workbench-panel="audio"],
+	[data-workbench-panel="inspector"],
+	[data-workbench-panel="files"],
 	[data-workbench-panel="export"]
 ) {
 	padding: 20px 12px 12px;
@@ -451,4 +453,8 @@
 }
 .workbench-appearance select:hover {
 	background: var(--workbench-hover);
+}
+
+.editor-pages .cinema-workbench {
+	height: calc(100dvh - 2.25rem);
 }

@@ -24,6 +24,7 @@ import {
 	ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
+	type EditingPanel,
 	type WorkbenchPanelId,
 	createDefaultWorkbenchLayout,
 	workbenchPanelTitles,
@@ -35,22 +36,28 @@ type PanelContext = {
 	panels: PanelContent;
 	dragHandlers: Map<string, DragHandler>;
 	disabled: boolean;
+	editingPanel: EditingPanel;
+	withInspector: boolean;
 };
 const PanelsContext = createContext<PanelContext | null>(null);
 
 export function WorkbenchPanelsProvider({
 	panels,
 	disabled,
+	editingPanel,
+	withInspector,
 	children,
 }: {
 	panels: PanelContent;
 	disabled: boolean;
+	editingPanel: EditingPanel;
+	withInspector: boolean;
 	children: ReactNode;
 }) {
 	const [dragHandlers] = useState(() => new Map<string, DragHandler>());
 	const value = useMemo(
-		() => ({ panels, dragHandlers, disabled }),
-		[panels, dragHandlers, disabled],
+		() => ({ panels, dragHandlers, disabled, editingPanel, withInspector }),
+		[panels, dragHandlers, disabled, editingPanel, withInspector],
 	);
 	return <PanelsContext value={value}>{children}</PanelsContext>;
 }
@@ -133,7 +140,8 @@ export function WorkbenchPanel({ id }: { id: WorkbenchPanelId }) {
 						onClick={() =>
 							workspace?.setModel(
 								createDefaultWorkbenchLayout(
-									!!context && "media" in context.panels,
+									context?.withInspector ?? false,
+									context?.editingPanel ?? "selection",
 								),
 							)
 						}

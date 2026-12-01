@@ -5,13 +5,15 @@ export type GeneratedMediaArtifact = {
 	generatedMedia: GeneratedMedia;
 };
 
+const OBJECT_URL_REVOKE_DELAY_MS = 1_000;
+
 export function deliverBrowserGeneratedMedia({
 	blob,
 	generatedMedia,
 }: GeneratedMediaArtifact): boolean {
 	const anchor = document.createElement("a");
 	const objectUrl = URL.createObjectURL(blob);
-	let handedOff: boolean;
+	let handedOff = false;
 
 	try {
 		anchor.href = objectUrl;
@@ -28,7 +30,14 @@ export function deliverBrowserGeneratedMedia({
 		);
 	} finally {
 		anchor.remove();
-		URL.revokeObjectURL(objectUrl);
+		if (handedOff) {
+			globalThis.setTimeout(
+				() => URL.revokeObjectURL(objectUrl),
+				OBJECT_URL_REVOKE_DELAY_MS,
+			);
+		} else {
+			URL.revokeObjectURL(objectUrl);
+		}
 	}
 	return handedOff;
 }

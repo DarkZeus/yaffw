@@ -723,6 +723,78 @@ describe("createPreviewSyncController", () => {
 			expect(engine.pause).toHaveBeenCalled();
 		});
 	});
+
+	describe("audio-only playback without a video element", () => {
+		it("plays, pauses, advances playhead, seeks, changes speed, loops selection, and stops at end with getVideo() === null", async () => {
+			const engine = createFakeAudioEngine({
+				setTimeUpdatesCurrentTime: true,
+			});
+			const { controller, updateClockMode } = setupController({
+				engine,
+				previewClockMode: "audio-master-pending",
+				selection: { startUs: 2_000_000, endUs: 5_000_000 },
+				video: null,
+			});
+
+			// Deferred playback starts once audio-master becomes ready even without a <video>.
+			await controller.togglePlayback();
+			expect(controller.getSnapshot().playbackRequested).toBe(true);
+			expect(controller.getSnapshot().isPlaying).toBe(false);
+
+			updateClockMode("audio-master");
+			controller.attachAudioEngine();
+			controller.flushDeferredPlayback();
+			await flushMicrotasks();
+
+			expect(engine.play).toHaveBeenCalledTimes(1);
+			expect(controller.getSnapshot().isPlaying).toBe(true);
+
+			// Playhead advances from PreviewAudioEngine clock.
+			engine.setCurrentTimeSeconds(1.5);
+			controller.syncPlayheadWithNativeVideo({ timestampMs: 100 });
+			expect(controller.getPlayheadUs()).toBe(1_500_000);
+			expect(controller.getCommittedPlayheadUs()).toBe(1_500_000);
+
+			// Playback speed updates forward to audio engine.
+			controller.setPreviewPlaybackRate(1.5);
+			expect(engine.setPlaybackRate).toHaveBeenCalledWith(1.5);
+			expect(controller.getSnapshot().playbackRate).toBe(1.5);
+
+			// Committed seek during audio-only playback updates engine time directly without pausing.
+			controller.seekWithScrubPreview(3_000_000);
+			expect(controller.getPlayheadUs()).toBe(3_000_000);
+			expect(engine.setTime).toHaveBeenLastCalledWith(3);
+			expect(controller.getSnapshot().isPlaying).toBe(true);
+
+			// Selection loop wraps back to selection.startUs when passing selection.endUs.
+			controller.toggleSelectionLoop();
+			expect(controller.getSnapshot().selectionLoopEnabled).toBe(true);
+			engine.setCurrentTimeSeconds(5.05);
+			controller.syncPlayheadWithNativeVideo({ timestampMs: 200 });
+			expect(controller.getPlayheadUs()).toBe(2_000_000);
+			expect(engine.setTime).toHaveBeenLastCalledWith(2);
+
+			// Disable loop and verify stopping cleanly at media end.
+			controller.toggleSelectionLoop();
+			engine.setCurrentTimeSeconds(DURATION_US / 1_000_000);
+			controller.syncPlayheadWithNativeVideo({ timestampMs: 300 });
+			expect(controller.getPlayheadUs()).toBe(DURATION_US);
+			expect(controller.getSnapshot().isPlaying).toBe(false);
+			expect(controller.getSnapshot().playbackRequested).toBe(false);
+			expect(engine.pause).toHaveBeenCalled();
+
+			// Seek while paused and resume from the new playhead.
+			controller.seekWithScrubPreview(4_000_000);
+			expect(controller.getPlayheadUs()).toBe(4_000_000);
+			await controller.togglePlayback();
+			await flushMicrotasks();
+			expect(controller.getSnapshot().isPlaying).toBe(true);
+			expect(engine.setTime).toHaveBeenLastCalledWith(4);
+
+			await controller.togglePlayback();
+			expect(controller.getSnapshot().isPlaying).toBe(false);
+		});
+	});
 });
 
 function setupController({
@@ -736,7 +808,7 @@ function setupController({
 	engine?: ReturnType<typeof createFakeAudioEngine>;
 	previewClockMode?: PreviewClockMode;
 	selection?: Selection;
-	video?: ReturnType<typeof createFakeVideo>;
+	video?: ReturnType<typeof createFakeVideo> | null;
 }) {
 	let clockMode = previewClockMode;
 	let currentCanResyncTo = canResyncTo;

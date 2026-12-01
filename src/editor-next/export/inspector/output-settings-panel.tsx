@@ -1,5 +1,5 @@
 import { Settings, Sparkles, Zap } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,11 +12,12 @@ import {
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type {
-	AudioMix,
-	OutputQualitySetting,
-	OutputSettings,
-	ReadyMediaAsset,
+import {
+	type AudioMix,
+	type OutputQualitySetting,
+	type OutputSettings,
+	type ReadyMediaAsset,
+	isAudioOnlyAsset,
 } from "@/editor-core/model";
 import {
 	OUTPUT_SUBJECTIVE_QUALITY_CHOICES,
@@ -24,12 +25,14 @@ import {
 	type ResolvedOutputResolution,
 	type ResolvedOutputVideoProfile,
 	formatOutputQualitySetting,
+	isAudioOnlyOutputContainer,
 	outputContainerForSetting,
 	resolveOutputAudioProfile,
 	resolveOutputQuality,
 	resolveOutputResolution,
 	resolveOutputVideoProfile,
 } from "@/editor-core/output-settings";
+import { isAudioQualityApplicableForCodec } from "../adapters/mediabunny-output-quality";
 import { MEDIABUNNY_OUTPUT_SUPPORT } from "../adapters/mediabunny-output-support";
 import { ExportPresetControls } from "../presets/export-preset-controls";
 import {
@@ -39,13 +42,14 @@ import {
 } from "./use-output-settings-draft";
 
 type OutputSettingsPanelProps = {
-	asset: ReadyMediaAsset;
+	asset: Pick<ReadyMediaAsset, "tracks">;
 	audioMix: AudioMix;
 	exportRunning: boolean;
 	onApplyOutputSettings: (outputSettings: OutputSettings) => boolean;
 	outputSettings: OutputSettings;
 };
 
+const BITS_PER_KILOBIT = 1_000;
 const BITS_PER_MEGABIT = 1_000_000;
 const outputSettingsCategoryTabClassName =
 	"relative h-11 flex-none justify-start rounded-none border-0 bg-transparent px-0 font-medium text-muted-foreground shadow-none hover:text-foreground aria-disabled:opacity-40 data-active:bg-transparent data-active:text-foreground data-active:shadow-none dark:data-active:bg-transparent dark:data-active:text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-transparent data-active:after:bg-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-workbench-focus focus-visible:ring-0";
@@ -138,6 +142,8 @@ export function OutputSettingsPanel({
 		onApplyOutputSettings,
 		outputSettings,
 	});
+	const [activeTab, setActiveTab] = useState("general");
+	const assetIsAudioOnly = isAudioOnlyAsset(asset);
 	const sourceDimensions = formatSourceDimensions(asset);
 	const sourceVideoTrack = asset.tracks.video[0];
 	const sourceResolution =
@@ -168,11 +174,40 @@ export function OutputSettingsPanel({
 			: outputContainerForSetting(
 					activeDraft.container,
 					MEDIABUNNY_OUTPUT_SUPPORT,
+					asset,
 				);
+	const outputIsAudioOnly = selectedContainer
+		? isAudioOnlyOutputContainer(selectedContainer)
+		: assetIsAudioOnly;
+	const effectiveTab =
+		outputIsAudioOnly && activeTab === "video" ? "general" : activeTab;
+	const videoContainers = MEDIABUNNY_OUTPUT_SUPPORT.containers.filter(
+		(container) => !isAudioOnlyOutputContainer(container),
+	);
+	const audioOnlyContainers = MEDIABUNNY_OUTPUT_SUPPORT.containers.filter(
+		(container) => isAudioOnlyOutputContainer(container),
+	);
 	const compatibleVideoCodecs = selectedContainer?.videoCodecs ?? [];
 	const compatibleAudioCodecs = selectedContainer?.audioCodecs ?? [];
+	const currentResolutionValue = resolutionSettingValue(activeDraft.resolution);
+	const resolutionChoiceMissing = !resolutionChoices.some(
+		({ setting }) => resolutionSettingValue(setting) === currentResolutionValue,
+	);
+	const currentVideoCodecValue = codecSettingValue(activeDraft.videoCodec);
+	const videoCodecOptionMissing =
+		activeDraft.videoCodec.kind === "documented-codec" &&
+		!compatibleVideoCodecs.includes(currentVideoCodecValue);
+	const currentAudioCodecValue = codecSettingValue(activeDraft.audioCodec);
+	const audioCodecOptionMissing =
+		activeDraft.audioCodec.kind === "documented-codec" &&
+		!compatibleAudioCodecs.includes(currentAudioCodecValue);
+	const resolvedAudioCodec =
+		resolvedAudio.kind === "resolved" ? resolvedAudio.audioCodec : undefined;
+	const losslessAudioCodec = Boolean(
+		resolvedAudioCodec && !isAudioQualityApplicableForCodec(resolvedAudioCodec),
+	);
 	const audioQualityLocked =
-		activeDraft.audioCodec.kind === "no-audio" &&
+		(activeDraft.audioCodec.kind === "no-audio" || losslessAudioCodec) &&
 		resolveOutputQuality({
 			mediaKind: "audio",
 			setting: activeDraft.audioQuality,
@@ -213,8 +248,11 @@ export function OutputSettingsPanel({
 					</DialogHeader>
 					<Tabs
 						className="flex min-h-0 flex-1 flex-col gap-0 overflow-y-auto md:grid md:grid-cols-[minmax(0,1fr)_15rem] md:grid-rows-[auto_minmax(0,1fr)] md:overflow-hidden"
-						defaultValue="general"
+						onValueChange={(nextValue) => {
+							if (typeof nextValue === "string") setActiveTab(nextValue);
+						}}
 						orientation="horizontal"
+						value={effectiveTab}
 					>
 						<div className="sticky top-0 z-10 shrink-0 bg-workbench-inspector px-6 pb-4 md:col-span-2">
 							<TabsList
@@ -229,6 +267,7 @@ export function OutputSettingsPanel({
 								</TabsTrigger>
 								<TabsTrigger
 									className={outputSettingsCategoryTabClassName}
+									disabled={outputIsAudioOnly}
 									value="video"
 								>
 									Video
@@ -265,14 +304,50 @@ export function OutputSettingsPanel({
 											value={containerSettingValue(activeDraft.container)}
 										>
 											<option value="default-output-profile">
-												Default output profile (MP4)
+												{assetIsAudioOnly
+													? "Default output profile (M4A)"
+													: "Default output profile (MP4)"}
 											</option>
-											{MEDIABUNNY_OUTPUT_SUPPORT.containers.map((container) => (
-												<option key={container.id} value={container.id}>
-													{container.label}
-												</option>
-											))}
+											{assetIsAudioOnly ? (
+												<>
+													{selectedContainer &&
+													!isAudioOnlyOutputContainer(selectedContainer) ? (
+														<option disabled value={selectedContainer.id}>
+															{selectedContainer.label} (requires video track)
+														</option>
+													) : null}
+													{audioOnlyContainers.map((container) => (
+														<option key={container.id} value={container.id}>
+															{container.label}
+														</option>
+													))}
+												</>
+											) : (
+												<>
+													<optgroup label="Video">
+														{videoContainers.map((container) => (
+															<option key={container.id} value={container.id}>
+																{container.label}
+															</option>
+														))}
+													</optgroup>
+													<optgroup label="Audio only">
+														{audioOnlyContainers.map((container) => (
+															<option key={container.id} value={container.id}>
+																{container.label}
+															</option>
+														))}
+													</optgroup>
+												</>
+											)}
 										</OutputSettingsChoice>
+										{outputIsAudioOnly ? (
+											<p className="text-xs leading-5 text-muted-foreground">
+												{assetIsAudioOnly
+													? "Audio-only media exports standalone audio without a video stream."
+													: "Audio-only container selected. Video will be omitted and only the audio mix will be exported."}
+											</p>
+										) : null}
 										<OutputSettingsValidationMessage
 											automaticReplacementMessage={automaticReplacementMessage}
 											error={validationError}
@@ -281,50 +356,79 @@ export function OutputSettingsPanel({
 								</TabsContent>
 								<TabsContent className="m-0" value="video">
 									<OutputSettingsTabSection title="Video">
-										<OutputSettingsChoice
-											label="Video codec"
-											onChange={changeVideoCodec}
-											value={codecSettingValue(activeDraft.videoCodec)}
-										>
-											<option value="preserve-source">Preserve source</option>
-											{activeDraft.container.kind ===
-											"default-output-profile" ? (
-												<option value="default-output-profile">
-													Default output profile (H.264)
-												</option>
-											) : null}
-											{compatibleVideoCodecs.map((codec) => (
-												<option key={codec} value={codec}>
-													{formatCodecName(codec)}
-												</option>
-											))}
-										</OutputSettingsChoice>
-										<OutputQualityChoice
-											label="Video quality"
-											onBitrateChange={(bitrateBps) =>
-												changeCustomBitrate("video", bitrateBps)
-											}
-											onChange={(value) => changeQuality("video", value)}
-											setting={activeDraft.videoQuality}
-										/>
-										<OutputSettingsChoice
-											label="Resolution"
-											onChange={changeResolution}
-											value={resolutionSettingValue(activeDraft.resolution)}
-										>
-											{resolutionChoices.map((choice) => (
-												<option
-													key={resolutionSettingValue(choice.setting)}
-													value={resolutionSettingValue(choice.setting)}
+										{outputIsAudioOnly ? (
+											<p className="text-xs leading-5 text-muted-foreground">
+												Video settings are unavailable for audio-only output.
+											</p>
+										) : (
+											<>
+												<OutputSettingsChoice
+													label="Video codec"
+													onChange={changeVideoCodec}
+													value={currentVideoCodecValue}
 												>
-													{choice.label}
-												</option>
-											))}
-										</OutputSettingsChoice>
-										<OutputSettingsValidationMessage
-											automaticReplacementMessage={automaticReplacementMessage}
-											error={validationError}
-										/>
+													<option value="preserve-source">
+														Preserve source
+													</option>
+													{activeDraft.container.kind ===
+													"default-output-profile" ? (
+														<option value="default-output-profile">
+															Default output profile (H.264)
+														</option>
+													) : null}
+													{videoCodecOptionMissing ? (
+														<option disabled value={currentVideoCodecValue}>
+															{formatCodecName(currentVideoCodecValue)}{" "}
+															(unsupported in{" "}
+															{selectedContainer?.label ?? "container"})
+														</option>
+													) : null}
+													{compatibleVideoCodecs.map((codec) => (
+														<option key={codec} value={codec}>
+															{formatCodecName(codec)}
+														</option>
+													))}
+												</OutputSettingsChoice>
+												<OutputQualityChoice
+													label="Video quality"
+													mediaKind="video"
+													onBitrateChange={(bitrateBps) =>
+														changeCustomBitrate("video", bitrateBps)
+													}
+													onChange={(value) => changeQuality("video", value)}
+													setting={activeDraft.videoQuality}
+												/>
+												<OutputSettingsChoice
+													label="Resolution"
+													onChange={changeResolution}
+													value={currentResolutionValue}
+												>
+													{resolutionChoiceMissing &&
+													activeDraft.resolution.kind ===
+														"target-dimensions" ? (
+														<option disabled value={currentResolutionValue}>
+															{activeDraft.resolution.width}x
+															{activeDraft.resolution.height} (unavailable for
+															source)
+														</option>
+													) : null}
+													{resolutionChoices.map((choice) => (
+														<option
+															key={resolutionSettingValue(choice.setting)}
+															value={resolutionSettingValue(choice.setting)}
+														>
+															{choice.label}
+														</option>
+													))}
+												</OutputSettingsChoice>
+												<OutputSettingsValidationMessage
+													automaticReplacementMessage={
+														automaticReplacementMessage
+													}
+													error={validationError}
+												/>
+											</>
+										)}
 									</OutputSettingsTabSection>
 								</TabsContent>
 								<TabsContent className="m-0" value="audio">
@@ -332,14 +436,23 @@ export function OutputSettingsPanel({
 										<OutputSettingsChoice
 											label="Audio codec"
 											onChange={changeAudioCodec}
-											value={codecSettingValue(activeDraft.audioCodec)}
+											value={currentAudioCodecValue}
 										>
-											<option value="no-audio">No audio</option>
+											{!outputIsAudioOnly ||
+											activeDraft.audioCodec.kind === "no-audio" ? (
+												<option value="no-audio">No audio</option>
+											) : null}
 											<option value="preserve-source">Preserve source</option>
 											{activeDraft.container.kind ===
 											"default-output-profile" ? (
 												<option value="default-output-profile">
 													Default output profile (AAC)
+												</option>
+											) : null}
+											{audioCodecOptionMissing ? (
+												<option disabled value={currentAudioCodecValue}>
+													{formatCodecName(currentAudioCodecValue)} (unsupported
+													in {selectedContainer?.label ?? "container"})
 												</option>
 											) : null}
 											{compatibleAudioCodecs.map((codec) => (
@@ -350,6 +463,7 @@ export function OutputSettingsPanel({
 										</OutputSettingsChoice>
 										<OutputQualityChoice
 											label="Audio quality"
+											mediaKind="audio"
 											onBitrateChange={(bitrateBps) =>
 												changeCustomBitrate("audio", bitrateBps)
 											}
@@ -357,6 +471,12 @@ export function OutputSettingsPanel({
 											disabled={audioQualityLocked}
 											setting={activeDraft.audioQuality}
 										/>
+										{losslessAudioCodec ? (
+											<p className="text-xs leading-5 text-muted-foreground">
+												Lossless and uncompressed PCM codecs ignore bitrate
+												settings.
+											</p>
+										) : null}
 										<OutputSettingsValidationMessage
 											automaticReplacementMessage={automaticReplacementMessage}
 											error={validationError}
@@ -372,6 +492,7 @@ export function OutputSettingsPanel({
 							</div>
 						</div>
 						<OutputSettingsPlan
+							assetIsAudioOnly={assetIsAudioOnly}
 							audioProfile={resolvedAudio}
 							outputSettings={activeDraft}
 							resolution={resolvedResolution}
@@ -455,6 +576,7 @@ function OutputSettingsDraftActions({
 }
 
 function OutputSettingsPlan({
+	assetIsAudioOnly,
 	audioProfile,
 	outputSettings,
 	resolution,
@@ -462,6 +584,7 @@ function OutputSettingsPlan({
 	sourceResolution,
 	videoProfile,
 }: {
+	assetIsAudioOnly: boolean;
 	audioProfile: ResolvedOutputAudioProfile;
 	outputSettings: OutputSettings;
 	resolution: ResolvedOutputResolution;
@@ -472,13 +595,19 @@ function OutputSettingsPlan({
 	};
 	videoProfile: ResolvedOutputVideoProfile;
 }) {
+	const audioOnlyOutput =
+		videoProfile.kind === "resolved" && videoProfile.videoCodec === null;
 	const resolutionLabel =
 		resolution.kind === "resolved" && resolution.dimensions
 			? `${resolution.dimensions.width}x${resolution.dimensions.height}`
 			: sourceDimensions;
 	const profileLabel =
 		videoProfile.kind === "resolved"
-			? `${videoProfile.container.label} / ${formatCodecName(videoProfile.videoCodec)}`
+			? videoProfile.videoCodec !== null
+				? `${videoProfile.container.label} / ${formatCodecName(videoProfile.videoCodec)}`
+				: audioProfile.kind === "resolved" && audioProfile.audioCodec
+					? `${videoProfile.container.label} / ${formatCodecName(audioProfile.audioCodec)}`
+					: videoProfile.container.label
 			: "Invalid Output settings";
 	const audioLabel =
 		audioProfile.kind === "resolved"
@@ -486,6 +615,17 @@ function OutputSettingsPlan({
 				? `${formatCodecName(audioProfile.audioCodec)} · ${audioProfile.includedTrackCount} included`
 				: "No audio track"
 			: "Invalid Output settings";
+	const resolvedAudioCodec =
+		audioProfile.kind === "resolved" ? audioProfile.audioCodec : undefined;
+	const audioQualityLabel =
+		outputSettings.audioCodec.kind === "no-audio"
+			? "No audio"
+			: resolvedAudioCodec &&
+				  !isAudioQualityApplicableForCodec(resolvedAudioCodec)
+				? resolvedAudioCodec.startsWith("pcm-")
+					? "Uncompressed PCM"
+					: "Lossless"
+				: formatOutputQualitySetting(outputSettings.audioQuality);
 	const aspectRatioLabel =
 		resolution.kind === "resolved" && resolution.dimensions
 			? formatAspectRatio(
@@ -512,28 +652,33 @@ function OutputSettingsPlan({
 			className="min-w-0 shrink-0 px-6 py-5 md:min-h-0 md:overflow-y-auto md:border-l md:border-workbench-border md:py-2"
 		>
 			<h3 className="mb-4 text-sm font-medium">Output plan</h3>
-			<p
-				className="mb-4 text-xs leading-5 text-muted-foreground"
-				aria-label={`Output frame proportions, ${resolutionLabel}`}
-			>
-				{aspectRatioLabel} · {scaleDescription}
-			</p>
+			{audioOnlyOutput ? (
+				<p className="mb-4 text-xs leading-5 text-muted-foreground">
+					{assetIsAudioOnly
+						? "Audio-only output"
+						: "Audio-only extraction · Video omitted"}
+				</p>
+			) : (
+				<p
+					className="mb-4 text-xs leading-5 text-muted-foreground"
+					aria-label={`Output frame proportions, ${resolutionLabel}`}
+				>
+					{aspectRatioLabel} · {scaleDescription}
+				</p>
+			)}
 			<dl className="grid grid-cols-2 gap-4 md:grid-cols-1 md:gap-3">
 				<OutputPlanFact label="Format" value={profileLabel} />
-				<OutputPlanFact label="Size" value={resolutionLabel} />
-				<OutputPlanFact
-					label="Video quality"
-					value={formatOutputQualitySetting(outputSettings.videoQuality)}
-				/>
+				{audioOnlyOutput ? null : (
+					<>
+						<OutputPlanFact label="Size" value={resolutionLabel} />
+						<OutputPlanFact
+							label="Video quality"
+							value={formatOutputQualitySetting(outputSettings.videoQuality)}
+						/>
+					</>
+				)}
 				<OutputPlanFact label="Audio mix" value={audioLabel} />
-				<OutputPlanFact
-					label="Audio quality"
-					value={
-						outputSettings.audioCodec.kind === "no-audio"
-							? "No audio"
-							: formatOutputQualitySetting(outputSettings.audioQuality)
-					}
-				/>
+				<OutputPlanFact label="Audio quality" value={audioQualityLabel} />
 			</dl>
 		</aside>
 	);
@@ -628,16 +773,22 @@ function OutputSettingsChoice({
 function OutputQualityChoice({
 	disabled = false,
 	label,
+	mediaKind,
 	onBitrateChange,
 	onChange,
 	setting,
 }: {
 	label: string;
+	mediaKind: "audio" | "video";
 	onBitrateChange: (bitrateBps: number) => void;
 	onChange: (value: string) => void;
 	setting: OutputQualitySetting;
 	disabled?: boolean;
 }) {
+	const isAudio = mediaKind === "audio";
+	const unitScale = isAudio ? BITS_PER_KILOBIT : BITS_PER_MEGABIT;
+	const unitLabel = isAudio ? "Kbps" : "Mbps";
+
 	return (
 		<fieldset
 			disabled={disabled}
@@ -658,25 +809,31 @@ function OutputQualityChoice({
 			</OutputSettingsChoice>
 			{setting.kind === "custom-bitrate" ? (
 				<label className="grid gap-1.5">
-					<span>Custom {label.toLowerCase()} bitrate (Mbps)</span>
+					<span>
+						Custom {mediaKind} bitrate ({unitLabel})
+					</span>
 					<input
-						aria-label={`Custom ${label.toLowerCase()} bitrate in Mbps`}
+						aria-label={
+							isAudio
+								? "Custom audio bitrate in Kbps"
+								: "Custom video quality bitrate in Mbps"
+						}
 						className="h-10 w-full rounded-md border border-workbench-border bg-workbench-hover/35 px-2 text-sm text-foreground outline-none focus:border-workbench-focus focus:ring-2 focus:ring-workbench-focus/25 disabled:cursor-not-allowed disabled:bg-transparent disabled:text-muted-foreground"
-						min="0.000001"
+						min={isAudio ? "1" : "0.000001"}
 						onChange={(event) => {
-							const bitrateMbps = event.currentTarget.valueAsNumber;
+							const bitrateValue = event.currentTarget.valueAsNumber;
 							onBitrateChange(
-								Number.isNaN(bitrateMbps)
+								Number.isNaN(bitrateValue)
 									? Number.NaN
-									: Math.round(bitrateMbps * BITS_PER_MEGABIT),
+									: Math.round(bitrateValue * unitScale),
 							);
 						}}
-						step="0.001"
+						step={isAudio ? "1" : "0.001"}
 						type="number"
 						value={
 							Number.isNaN(setting.bitrateBps)
 								? ""
-								: setting.bitrateBps / BITS_PER_MEGABIT
+								: setting.bitrateBps / unitScale
 						}
 					/>
 				</label>
@@ -833,24 +990,22 @@ function OutputSettingsRoadmapFact({
 }
 
 function containerSettingValue(setting: OutputSettings["container"]): string {
-	return setting.kind === "default-output-profile"
-		? "default-output-profile"
-		: setting.container;
+	return setting.kind === "documented-container"
+		? setting.container
+		: setting.kind;
 }
 
 function codecSettingValue(setting: OutputSettings["audioCodec"]): string {
-	if (setting.kind === "documented-codec") {
-		return setting.codec;
-	}
-
-	return setting.kind;
+	return setting.kind === "documented-codec" ? setting.codec : setting.kind;
 }
 
 function qualitySettingValue(setting: OutputQualitySetting): string {
 	return setting.kind === "subjective-quality" ? setting.quality : setting.kind;
 }
 
-function formatSourceDimensions(asset: ReadyMediaAsset): string {
+function formatSourceDimensions(
+	asset: Pick<ReadyMediaAsset, "tracks">,
+): string {
 	const videoTrack = asset.tracks.video[0];
 
 	if (!videoTrack?.width || !videoTrack.height) {

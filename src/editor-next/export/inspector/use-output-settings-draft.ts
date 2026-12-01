@@ -8,7 +8,12 @@ import type {
 import {
 	OUTPUT_SUBJECTIVE_QUALITY_CHOICES,
 	cloneOutputSettings,
+	formatOutputCodec,
 	getOutputResolutionChoices,
+	isAudioOnlyOutputContainer,
+	normalizeAudioCodec,
+	normalizeVideoCodec,
+	outputContainerForSetting,
 	resolveOutputAudioProfile,
 	resolveOutputPlan,
 	resolveOutputVideoProfile,
@@ -32,7 +37,7 @@ export function useOutputSettingsDraft({
 	onApplyOutputSettings,
 	outputSettings,
 }: {
-	asset: ReadyMediaAsset;
+	asset: Pick<ReadyMediaAsset, "tracks">;
 	audioMix: AudioMix;
 	exportRunning: boolean;
 	onApplyOutputSettings: (outputSettings: OutputSettings) => boolean;
@@ -128,14 +133,64 @@ export function useOutputSettingsDraft({
 				? { kind: "default-output-profile" }
 				: { container: containerId, kind: "documented-container" };
 
+		const container = outputContainerForSetting(
+			nextDraft.container,
+			MEDIABUNNY_OUTPUT_SUPPORT,
+			asset,
+		);
+		const explicitReplacements: string[] = [];
+
 		if (nextDraft.videoCodec.kind === "default-output-profile") {
 			nextDraft.videoCodec = { kind: "preserve-source" };
+		} else if (
+			nextDraft.videoCodec.kind === "documented-codec" &&
+			container &&
+			!container.videoCodecs.includes(
+				normalizeVideoCodec(nextDraft.videoCodec.codec) ?? "",
+			) &&
+			container.videoCodecs[0]
+		) {
+			const previousCodec = nextDraft.videoCodec.codec;
+			const replacementCodec = container.videoCodecs[0];
+			nextDraft.videoCodec = {
+				codec: replacementCodec,
+				kind: "documented-codec",
+			};
+			explicitReplacements.push(
+				`${formatCodecName(previousCodec)} is not supported in ${container.label}. ${formatCodecName(replacementCodec)} was selected automatically.`,
+			);
 		}
-		if (nextDraft.audioCodec.kind === "default-output-profile") {
+		if (
+			container &&
+			isAudioOnlyOutputContainer(container) &&
+			nextDraft.audioCodec.kind === "no-audio"
+		) {
 			nextDraft.audioCodec = { kind: "preserve-source" };
+			explicitReplacements.push(
+				`Audio is required for ${container.label}. Audio export was re-enabled automatically.`,
+			);
+		} else if (nextDraft.audioCodec.kind === "default-output-profile") {
+			nextDraft.audioCodec = { kind: "preserve-source" };
+		} else if (
+			nextDraft.audioCodec.kind === "documented-codec" &&
+			container &&
+			!container.audioCodecs.includes(
+				normalizeAudioCodec(nextDraft.audioCodec.codec) ?? "",
+			) &&
+			container.audioCodecs[0]
+		) {
+			const previousCodec = nextDraft.audioCodec.codec;
+			const replacementCodec = container.audioCodecs[0];
+			nextDraft.audioCodec = {
+				codec: replacementCodec,
+				kind: "documented-codec",
+			};
+			explicitReplacements.push(
+				`${formatCodecName(previousCodec)} is not supported in ${container.label}. ${formatCodecName(replacementCodec)} was selected automatically.`,
+			);
 		}
 
-		setReconciledDraft(nextDraft);
+		setReconciledDraft(nextDraft, explicitReplacements);
 	}
 
 	function changeVideoCodec(codec: string) {
@@ -234,7 +289,10 @@ export function useOutputSettingsDraft({
 		replaceDraft(nextDraft);
 	}
 
-	function setReconciledDraft(nextDraft: OutputSettings) {
+	function setReconciledDraft(
+		nextDraft: OutputSettings,
+		initialMessages: string[] = [],
+	) {
 		const videoProfile = resolveOutputVideoProfile({
 			asset,
 			outputSettings: nextDraft,
@@ -247,9 +305,13 @@ export function useOutputSettingsDraft({
 			outputSettings: nextDraft,
 			support: MEDIABUNNY_OUTPUT_SUPPORT,
 		});
-		const replacementMessages: string[] = [];
+		const replacementMessages: string[] = [...initialMessages];
 
-		if (videoProfile.kind === "resolved" && videoProfile.automaticReplacement) {
+		if (
+			videoProfile.kind === "resolved" &&
+			videoProfile.videoCodec !== null &&
+			videoProfile.automaticReplacement
+		) {
 			nextDraft.videoCodec = {
 				codec: videoProfile.videoCodec,
 				kind: "documented-codec",
@@ -291,20 +353,8 @@ export function useOutputSettingsDraft({
 	};
 }
 
-export function formatCodecName(codec: string | undefined): string {
-	if (!codec) {
-		return "Unknown source codec";
-	}
-
-	const normalized = codec.toLowerCase();
-	if (normalized === "avc" || normalized === "h264") {
-		return "AVC";
-	}
-	if (normalized === "hevc" || normalized === "h265") {
-		return "HEVC";
-	}
-
-	return normalized.toUpperCase();
+export function formatCodecName(codec: string | null | undefined): string {
+	return formatOutputCodec(codec);
 }
 
 export function resolutionSettingValue(

@@ -6,18 +6,22 @@ import {
 	areOutputSettingsEqual,
 	createDefaultOutputSettings,
 } from "./model";
-import { formatOutputVideoCodec } from "./output-settings";
-import type { ResolvedOutputPlanResult } from "./output-settings";
+import {
+	formatOutputCodec,
+	normalizeAudioCodec,
+	normalizeVideoCodec,
+	type ResolvedOutputPlanResult,
+} from "./output-settings";
 import type { RuntimeSupport } from "./runtime-capabilities";
 
 export type PlannedOutput = {
 	audioCodec?: string;
 	container: string;
 	label: string;
-	videoCodec: string;
+	videoCodec: string | null;
 };
 
-export type ExportMethodKey = "best-effort" | "fast";
+export type ExportMethodKey = "best-effort" | "fast" | "re-encode";
 
 export type ExportMethod = {
 	key: ExportMethodKey;
@@ -47,7 +51,12 @@ export type ExportCapabilityReview =
 			technicalDetails: string;
 	  };
 
-type ExportCapabilityPlanningAsset = Pick<ReadyMediaAsset, "durationUs">;
+type ExportCapabilityPlanningAsset = Pick<ReadyMediaAsset, "durationUs"> & {
+	tracks?: {
+		audio?: ReadyMediaAsset["tracks"]["audio"];
+		video: ReadyMediaAsset["tracks"]["video"];
+	};
+};
 
 type PlanDefaultExportCapabilityOptions = {
 	asset: ExportCapabilityPlanningAsset;
@@ -71,10 +80,19 @@ export function planDefaultExportCapability({
 		});
 	}
 	const resolvedOutput = output.plan;
-	const usingDefaultOutputSettings = areOutputSettingsEqual(
-		outputSettings,
-		createDefaultOutputSettings(),
-	);
+	const assetTracks = asset.tracks
+		? {
+				audio: asset.tracks.audio ?? [],
+				video: asset.tracks.video,
+			}
+		: undefined;
+	const usingDefaultOutputSettings =
+		areOutputSettingsEqual(outputSettings, createDefaultOutputSettings()) ||
+		(assetTracks !== undefined &&
+			areOutputSettingsEqual(
+				outputSettings,
+				createDefaultOutputSettings({ tracks: assetTracks }),
+			));
 	const plannedOutput = plannedOutputForResolvedPlan(resolvedOutput);
 
 	if (!runtime.supported) {
@@ -94,48 +112,119 @@ export function planDefaultExportCapability({
 		});
 	}
 
-	if (isFullAssetSelection(selection, asset.durationUs)) {
+	const fullAsset = isFullAssetSelection(selection, asset.durationUs);
+	const audioOnlyOutput = resolvedOutput.videoCodec === null;
+	const requiresTranscode = audioOnlyOutput
+		? audioPlanRequiresTranscode(asset, resolvedOutput)
+		: videoPlanRequiresTranscode(asset, resolvedOutput);
+
+	if (fullAsset) {
 		return {
-			method: {
-				key: "fast",
-				label: "Whole file export",
-			},
+			method: requiresTranscode
+				? {
+						key: "re-encode",
+						label: "Re-encode (whole file)",
+					}
+				: {
+						key: "fast",
+						label: "Whole file export",
+					},
 			plannedOutput,
 			precision: {
 				key: "full-asset",
 				label: "Whole file",
 			},
-			reason: usingDefaultOutputSettings
-				? "The current selection covers the full asset, so export can use the default output profile without boundary trimming."
-				: "The current selection covers the full asset, so export can use the selected output plan without boundary trimming.",
+			reason: requiresTranscode
+				? audioOnlyOutput
+					? "The selected audio format or quality requires re-encoding the full asset."
+					: "The selected video codec, quality, or resolution requires re-encoding the full asset."
+				: usingDefaultOutputSettings
+					? "The current selection covers the full asset, so export can use the default output profile without boundary trimming."
+					: "The current selection covers the full asset, so export can use the selected output plan without boundary trimming.",
 			resolvedOutput,
 			supported: true,
 		};
 	}
 
 	return {
-		method: {
-			key: "best-effort",
-			label: "Standard export",
-		},
+		method: requiresTranscode
+			? {
+					key: "re-encode",
+					label: "Re-encode (trimmed)",
+				}
+			: {
+					key: "best-effort",
+					label: "Standard export",
+				},
 		plannedOutput,
 		precision: {
 			key: "best-effort",
 			label: "Boundaries unverified",
 		},
-		reason: usingDefaultOutputSettings
-			? "The current selection trims the asset, so export will use the default output profile for the selected range."
-			: "The current selection trims the asset, so export will use the selected output plan for the selected range.",
+		reason: requiresTranscode
+			? audioOnlyOutput
+				? "The selected audio format or quality requires re-encoding the selected range."
+				: "The selected video codec, quality, or resolution requires re-encoding the selected range."
+			: usingDefaultOutputSettings
+				? "The current selection trims the asset, so export will use the default output profile for the selected range."
+				: "The current selection trims the asset, so export will use the selected output plan for the selected range.",
 		resolvedOutput,
 		supported: true,
 	};
 }
 
+function videoPlanRequiresTranscode(
+	asset: ExportCapabilityPlanningAsset,
+	plan: ResolvedOutputPlan,
+): boolean {
+	if (plan.videoCodec === null) {
+		return false;
+	}
+
+	if (
+		plan.videoQuality.kind !== "preserve-source" ||
+		plan.resolution?.kind === "target-dimensions"
+	) {
+		return true;
+	}
+
+	const sourceVideoCodec = normalizeVideoCodec(asset.tracks?.video[0]?.codec);
+	return sourceVideoCodec !== undefined && sourceVideoCodec !== plan.videoCodec;
+}
+
+function audioPlanRequiresTranscode(
+	asset: ExportCapabilityPlanningAsset,
+	plan: ResolvedOutputPlan,
+): boolean {
+	if (
+		plan.audioQuality.kind !== "preserve-source" ||
+		plan.includedAudioTrackCount > 1
+	) {
+		return true;
+	}
+
+	const sourceAudioCodec = normalizeAudioCodec(asset.tracks?.audio?.[0]?.codec);
+	return (
+		sourceAudioCodec !== undefined &&
+		plan.audioCodec !== undefined &&
+		sourceAudioCodec !== plan.audioCodec
+	);
+}
+
 function plannedOutputForResolvedPlan(plan: ResolvedOutputPlan): PlannedOutput {
+	if (plan.videoCodec === null) {
+		return {
+			audioCodec: plan.audioCodec,
+			container: plan.container.id,
+			label: `${plan.container.label} / ${plan.audioCodec ? `${formatOutputCodec(plan.audioCodec)} audio` : "Audio"}`,
+			videoCodec: null,
+		};
+	}
+
 	return {
 		audioCodec: plan.audioCodec,
 		container: plan.container.id,
-		label: `${plan.container.label} / ${formatOutputVideoCodec(plan.videoCodec)} video / ${plan.audioCodec ? `${plan.audioCodec.toUpperCase()} audio` : "No audio"}`,
+		label: `${plan.container.label} / ${formatOutputCodec(plan.videoCodec)} video / ${plan.audioCodec ? `${formatOutputCodec(plan.audioCodec)} audio` : "No audio"}`,
 		videoCodec: plan.videoCodec,
 	};
 }

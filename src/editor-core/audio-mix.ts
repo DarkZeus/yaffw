@@ -1,6 +1,7 @@
 import type { AudioMediaTrack, AudioMix, ReadyMediaAsset } from "./model";
 
 export const DEFAULT_AUDIO_TRACK_VOLUME_PERCENT = 100;
+export const MAX_AUDIO_TRACK_VOLUME_PERCENT = 200;
 export const DEFAULT_AUDIO_MIX_FINAL_PEAK_GUARD_DB = -1;
 
 export function createDefaultAudioMix(
@@ -34,9 +35,17 @@ export function audioTrackVolumePercentToGain(volumePercent: number): number {
 		return 1;
 	}
 
-	const normalized = Math.max(0, Math.min(volumePercent, 100)) / 100;
+	const clamped = Math.max(
+		0,
+		Math.min(volumePercent, MAX_AUDIO_TRACK_VOLUME_PERCENT),
+	);
 
-	return normalized * normalized;
+	if (clamped <= 100) {
+		const normalized = clamped / 100;
+		return normalized * normalized;
+	}
+
+	return 1 + (clamped - 100) / 100;
 }
 
 export function normalizeAudioTrackVolumePercent(volumePercent: number) {
@@ -44,5 +53,8 @@ export function normalizeAudioTrackVolumePercent(volumePercent: number) {
 		return DEFAULT_AUDIO_TRACK_VOLUME_PERCENT;
 	}
 
-	return Math.max(0, Math.min(100, Math.round(volumePercent)));
+	return Math.max(
+		0,
+		Math.min(MAX_AUDIO_TRACK_VOLUME_PERCENT, Math.round(volumePercent)),
+	);
 }

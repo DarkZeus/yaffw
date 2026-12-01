@@ -1,6 +1,13 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultAudioMix } from "@/editor-core/audio-mix";
 import { PreviewAudioMonitoringProvider } from "../engine/preview-audio-monitoring-provider";
@@ -136,6 +143,56 @@ describe("AudioPanel live metering", () => {
 			screen.getByLabelText("Master output meter").getAttribute("data-state"),
 		).toBe("unavailable");
 		expect(screen.queryByRole("meter")).toBeNull();
+	});
+
+	it("supports 0–200% track volume fader with 100% unity detent and double-click/click unity reset", () => {
+		const audioMix = createDefaultAudioMix(readyAsset);
+		audioMix.tracks["audio-voice"] = {
+			...audioMix.tracks["audio-voice"]!,
+			volumePercent: 150,
+		};
+		const onVolumeChange = vi.fn();
+
+		render(
+			<PreviewAudioMonitoringProvider assetId={readyAsset.id}>
+				<AudioPanel
+					asset={readyAsset}
+					audioMix={audioMix}
+					onAudioTrackVolumePercentChange={onVolumeChange}
+				/>
+			</PreviewAudioMonitoringProvider>,
+		);
+
+		const voiceStrip = screen.getByLabelText("Audio track strip Voice");
+		const slider = within(voiceStrip).getByRole("slider", {
+			name: "Voice track volume",
+		}) as HTMLInputElement;
+		expect(slider.min).toBe("0");
+		expect(slider.max).toBe("200");
+		expect(slider.value).toBe("150");
+		expect(slider.getAttribute("aria-valuetext")).toBe("150%");
+		expect(
+			within(voiceStrip).getByTestId("track-volume-unity-detent"),
+		).toBeTruthy();
+		expect(
+			within(voiceStrip).getByRole("button", {
+				name: "Voice track volume value",
+			}).textContent,
+		).toBe("150%");
+
+		fireEvent.change(slider, { target: { value: "200" } });
+		expect(onVolumeChange).toHaveBeenCalledWith("audio-voice", 200);
+
+		fireEvent.doubleClick(slider);
+		expect(onVolumeChange).toHaveBeenLastCalledWith("audio-voice", 100);
+
+		onVolumeChange.mockClear();
+		fireEvent.click(
+			within(voiceStrip).getByRole("button", {
+				name: "Reset Voice track volume to 100%",
+			}),
+		);
+		expect(onVolumeChange).toHaveBeenCalledWith("audio-voice", 100);
 	});
 });
 

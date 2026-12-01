@@ -1,0 +1,1161 @@
+/*
+ * Fairlight-inspired Audio workspace timeline canvas styles.
+ * Shell, typography, tabs, inspector, and transport chrome inherit from
+ * `.cinema-workbench` (`cinema.css`) and Tailwind `--workbench-*` tokens.
+ * Uses only `.workbench` semantic tokens, `oklch()`, `color-mix(in oklch, ...)`,
+ * `transparent`, and `currentColor` with full Dark and Light theme parity.
+ */
+
+.audio-ws {
+	--audio-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+	--audio-meter-low: oklch(0.68 0.19 145);
+	--audio-meter-mid: oklch(0.86 0.17 95);
+	--audio-meter-high: oklch(0.62 0.22 25);
+	--audio-meter-bg: oklch(0.14 0 none);
+	--audio-playhead: oklch(0.63 0.23 26);
+	--audio-playhead-outline: oklch(0.1 0 none / 0.72);
+	--audio-clip-body-l: 0.49;
+	--audio-clip-body-c: 0.11;
+	--audio-clip-wave: oklch(0.95 0.012 var(--hue, 152));
+	--audio-clip-label: oklch(0.98 0 none);
+	--audio-clip-label-shadow: oklch(0.1 0 none / 0.65);
+	--audio-clip-top-edge: oklch(1 0 none / 0.14);
+	--audio-clip-border: oklch(0 0 none / 0.42);
+	--audio-fade-shade: oklch(0.1 0 none / 0.48);
+	--audio-fade-stroke: oklch(1 0 none / 0.75);
+	--audio-xfade-bg: oklch(0.16 0 none / 0.76);
+	--audio-xfade-chip-bg: oklch(0.14 0 none / 0.92);
+	--audio-xfade-stroke: oklch(1 0 none / 0.88);
+	--audio-track-sep: oklch(0 0 none / 0.48);
+	--audio-handle-bg: oklch(0.98 0 none);
+	--audio-handle-ring: oklch(0 0 none / 0.6);
+	--audio-gain-line: oklch(1 0 none / 0.52);
+	--audio-solo-accent: oklch(0.78 0.15 80);
+}
+
+.light .audio-ws,
+.light.audio-ws {
+	--audio-meter-low: oklch(0.56 0.18 145);
+	--audio-meter-mid: oklch(0.74 0.17 88);
+	--audio-meter-high: oklch(0.54 0.22 25);
+	--audio-meter-bg: oklch(0.88 0 none);
+	--audio-playhead: oklch(0.56 0.23 26);
+	--audio-playhead-outline: oklch(1 0 none / 0.85);
+	--audio-clip-body-l: 0.53;
+	--audio-clip-body-c: 0.105;
+	--audio-clip-wave: oklch(0.98 0.006 var(--hue, 152));
+	--audio-clip-label: oklch(0.99 0 none);
+	--audio-clip-label-shadow: oklch(0.15 0 none / 0.55);
+	--audio-clip-top-edge: oklch(1 0 none / 0.25);
+	--audio-clip-border: oklch(0 0 none / 0.22);
+	--audio-fade-shade: oklch(0.14 0 none / 0.3);
+	--audio-fade-stroke: oklch(1 0 none / 0.82);
+	--audio-xfade-bg: oklch(0.2 0 none / 0.7);
+	--audio-xfade-chip-bg: oklch(0.98 0 none / 0.94);
+	--audio-xfade-stroke: oklch(1 0 none / 0.9);
+	--audio-track-sep: oklch(0 0 none / 0.16);
+	--audio-handle-bg: oklch(0.99 0 none);
+	--audio-handle-ring: oklch(0.15 0 none / 0.5);
+	--audio-gain-line: oklch(1 0 none / 0.6);
+	--audio-solo-accent: oklch(0.68 0.16 78);
+}
+
+.audio-ws[data-inactive="true"] {
+	display: none;
+}
+
+.audio-ws,
+.audio-tl-row,
+.audio-inspector-section {
+	--audio-clip: oklch(
+		var(--audio-clip-body-l) var(--audio-clip-body-c) var(--hue, 152)
+	);
+	--audio-clip-stripe: oklch(
+		calc(var(--audio-clip-body-l) + 0.08) calc(var(--audio-clip-body-c) + 0.02)
+			var(--hue, 152)
+	);
+}
+
+/* ── Stereo Peak Meters (Horizontal Transport & Vertical Fairlight Track) ── */
+
+.audio-master-meter-wrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 3px 8px;
+	border: 1px solid var(--workbench-border);
+	border-radius: 5px;
+	background: var(--workbench-viewer);
+}
+
+.audio-master-meter-label {
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--muted-foreground);
+}
+
+.audio-master-meter-readout {
+	min-width: 34px;
+	text-align: right;
+	font:
+		500 11px / 1 ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+	color: var(--muted-foreground);
+	font-variant-numeric: tabular-nums;
+}
+
+.audio-master-meter-readout[data-clip="true"] {
+	color: var(--audio-meter-high);
+	font-weight: 600;
+}
+
+.audio-stereo-meter {
+	display: inline-flex;
+	flex-direction: column;
+	gap: 2px;
+	width: 96px;
+}
+
+.audio-stereo-meter[data-orientation="vertical"] {
+	flex-direction: row;
+	align-items: stretch;
+	width: auto;
+	height: 100%;
+	gap: 2px;
+}
+
+.audio-meter-bar {
+	position: relative;
+	display: block;
+	height: 4px;
+	border-radius: 1.5px;
+	overflow: hidden;
+	background: linear-gradient(
+		to right,
+		var(--audio-meter-low) 0%,
+		var(--audio-meter-low) 66.7%,
+		var(--audio-meter-mid) 66.7%,
+		var(--audio-meter-mid) 85%,
+		var(--audio-meter-high) 85%,
+		var(--audio-meter-high) 100%
+	);
+}
+
+.audio-meter-bar[data-orientation="vertical"] {
+	width: 4px;
+	height: 100%;
+	border-radius: 1px;
+	background: linear-gradient(
+		to top,
+		var(--audio-meter-low) 0%,
+		var(--audio-meter-low) 66.7%,
+		var(--audio-meter-mid) 66.7%,
+		var(--audio-meter-mid) 85%,
+		var(--audio-meter-high) 85%,
+		var(--audio-meter-high) 100%
+	);
+}
+
+.audio-meter-cover {
+	position: absolute;
+	inset: 0;
+	background: var(--audio-meter-bg);
+	transform-origin: right center;
+	will-change: transform;
+}
+
+.audio-meter-bar[data-orientation="vertical"] .audio-meter-cover {
+	transform-origin: top center;
+}
+
+.audio-meter-clip {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 3px;
+	background: var(--audio-meter-high);
+}
+
+.audio-meter-bar[data-orientation="vertical"] .audio-meter-clip {
+	left: 0;
+	right: 0;
+	bottom: auto;
+	width: auto;
+	height: 3px;
+}
+
+/* ── Fairlight Multitrack Timeline ─────────────────────── */
+
+.audio-tl {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	background: var(--workbench-timeline);
+}
+
+.audio-tl-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+
+.audio-tl-inner {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-width: 100%;
+	min-height: 100%;
+	user-select: none;
+}
+
+/* Ruler row (sticky top) */
+
+.audio-tl-ruler-row {
+	position: sticky;
+	top: 0;
+	z-index: 20;
+	display: flex;
+	height: 30px;
+	background: var(--workbench-ruler);
+	border-bottom: 1px solid var(--workbench-border-strong);
+}
+
+.audio-tl-corner {
+	position: sticky;
+	left: 0;
+	z-index: 10;
+	width: var(--header-w);
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 10px 0 12px;
+	background: var(--workbench-ruler);
+	border-right: 1px solid var(--workbench-border-strong);
+	color: var(--muted-foreground);
+	font-size: 11px;
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+
+.audio-ruler {
+	position: relative;
+	flex: 1;
+	cursor: ew-resize;
+	touch-action: none;
+}
+
+.audio-ruler-tick {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	border-left: 1px solid var(--workbench-border-strong);
+	pointer-events: none;
+}
+
+.audio-ruler-label {
+	display: block;
+	padding: 7px 0 0 6px;
+	color: var(--muted-foreground);
+	font:
+		500 10.5px / 1 ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.audio-ruler-subtick {
+	position: absolute;
+	bottom: 0;
+	width: 1px;
+	height: 5px;
+	background: var(--workbench-border);
+	pointer-events: none;
+}
+
+.audio-ruler-subtick[data-mid="true"] {
+	height: 8px;
+	background: var(--workbench-border-strong);
+}
+
+/* Fairlight Draggable Playhead Cap + Full-Height Stem */
+
+.audio-playhead-cap {
+	position: absolute;
+	top: 0;
+	z-index: 6;
+	width: 14px;
+	height: 15px;
+	margin-left: -7px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	cursor: ew-resize;
+	touch-action: none;
+	transition: transform 110ms var(--audio-ease-out);
+}
+
+.audio-playhead-cap::after {
+	content: "";
+	position: absolute;
+	inset: -4px -8px -15px;
+}
+
+.audio-playhead-cap::before {
+	content: "";
+	position: absolute;
+	top: 13px;
+	left: 50%;
+	width: 2px;
+	height: 17px;
+	margin-left: -1px;
+	background: var(--audio-playhead);
+	box-shadow: 0 0 0 0.75px var(--audio-playhead-outline);
+	pointer-events: none;
+}
+
+.audio-playhead-cap svg {
+	position: relative;
+	z-index: 1;
+	display: block;
+	width: 14px;
+	height: 14px;
+	fill: var(--audio-playhead);
+	stroke: var(--audio-playhead-outline);
+	stroke-width: 1;
+	filter: drop-shadow(0 1px 2px oklch(0 0 none / 0.45));
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.audio-playhead-cap:hover svg {
+		transform: scale(1.1);
+		transform-origin: center top;
+	}
+}
+
+.audio-playhead-cap:active {
+	cursor: grabbing;
+}
+
+.audio-playhead {
+	position: absolute;
+	top: 30px;
+	bottom: 0;
+	z-index: 16;
+	width: 2px;
+	margin-left: -1px;
+	background: var(--audio-playhead);
+	box-shadow: 0 0 0 0.75px var(--audio-playhead-outline);
+	pointer-events: none;
+}
+
+/* Fairlight Track Rows & Headers */
+
+.audio-tl-row {
+	position: relative;
+	display: flex;
+	flex: none;
+	height: var(--row-h, var(--track-h));
+	border-bottom: 1px solid var(--audio-track-sep);
+}
+
+.audio-tl-row[data-muted="true"] .audio-tl-clip {
+	filter: saturate(0.2);
+	opacity: 0.52;
+}
+
+.audio-track-resize-handle {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	width: 100%;
+	height: 6px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	z-index: 4;
+	cursor: ns-resize;
+	touch-action: none;
+}
+
+.audio-track-resize-handle::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 2px;
+	background: transparent;
+	transition: background-color 120ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.audio-track-resize-handle:hover::after {
+		background: var(--workbench-selected);
+	}
+}
+
+.audio-track-resize-handle:active::after {
+	background: var(--workbench-selected);
+}
+
+.audio-tl-below {
+	flex: 1 0 120px;
+	display: flex;
+	flex-direction: column;
+	min-height: 120px;
+}
+
+.audio-tl-ghost-row {
+	border-bottom: 1px dashed var(--workbench-selected);
+}
+
+.audio-tl-ghost-head {
+	background: color-mix(
+		in oklch,
+		var(--workbench-selected) 10%,
+		var(--workbench-inspector)
+	);
+	box-shadow: inset 3px 0 0 var(--workbench-selected);
+	opacity: 0.92;
+}
+
+.audio-tl-ghost-lane {
+	background: color-mix(
+		in oklch,
+		var(--workbench-selected) 8%,
+		var(--workbench-lane)
+	);
+}
+
+.audio-tl-ghost-clip {
+	position: absolute;
+	top: 4px;
+	bottom: 4px;
+	display: flex;
+	align-items: flex-end;
+	padding: 4px 8px;
+	border: 1.5px dashed var(--workbench-selected);
+	border-radius: 4px;
+	background: color-mix(in oklch, var(--audio-clip) 48%, transparent);
+	color: var(--audio-clip-label);
+	font-size: 11.5px;
+	font-weight: 600;
+	text-shadow: 0 1px 2px var(--audio-clip-label-shadow);
+	pointer-events: none;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.audio-tl-ghost-clip span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.audio-tl-head {
+	position: sticky;
+	left: 0;
+	z-index: 18;
+	width: var(--header-w);
+	flex: none;
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 8px;
+	padding: 6px 8px 6px 11px;
+	border-right: 1px solid var(--workbench-border-strong);
+	background: var(--workbench-inspector);
+	box-shadow: inset 3px 0 0 var(--audio-clip-stripe);
+	overflow: hidden;
+}
+
+.audio-tl-row[data-focused="true"] .audio-tl-head {
+	background: color-mix(
+		in oklch,
+		var(--audio-clip-stripe) 8%,
+		var(--workbench-inspector)
+	);
+}
+
+.audio-tl-row[data-locked="true"] .audio-tl-lane {
+	opacity: 0.82;
+}
+
+.audio-head-main {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: 4px;
+	min-width: 0;
+}
+
+.audio-head-top {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.audio-head-id {
+	flex: none;
+	color: var(--workbench-foreground);
+	font:
+		600 11px / 1.1 ui-sans-serif,
+		system-ui,
+		sans-serif;
+	letter-spacing: 0.01em;
+}
+
+.audio-head-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11.5px;
+	font-weight: 500;
+	text-align: left;
+	color: var(--workbench-foreground);
+}
+
+.audio-head-name-input {
+	flex: 1;
+	min-width: 0;
+	height: 20px;
+	padding: 0 5px;
+	border: 1px solid var(--workbench-focus);
+	border-radius: 3px;
+	background: var(--workbench);
+	color: var(--workbench-foreground);
+	font-size: 11.5px;
+}
+
+.audio-head-ch {
+	flex: none;
+	color: var(--muted-foreground);
+	font:
+		500 10.5px / 1 ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+	font-variant-numeric: tabular-nums;
+}
+
+.audio-head-controls {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+}
+
+.audio-head-db-pill {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	border: 1px solid var(--workbench-border);
+	border-radius: 3px;
+	background: var(--workbench-viewer);
+}
+
+.audio-head-db-btn {
+	min-width: 36px;
+	height: 20px;
+	padding: 0 5px;
+	text-align: center;
+	font:
+		500 10.5px / 20px ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+	color: var(--workbench-foreground);
+	font-variant-numeric: tabular-nums;
+}
+
+.audio-head-db-btn:hover {
+	background: var(--workbench-hover);
+}
+
+.audio-head-db-input {
+	width: 40px;
+	height: 20px;
+	padding: 0 4px;
+	border: 1px solid var(--workbench-focus);
+	border-radius: 3px;
+	background: var(--workbench);
+	color: var(--workbench-foreground);
+	text-align: center;
+	font:
+		500 10.5px / 1 ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+	font-variant-numeric: tabular-nums;
+}
+
+.audio-track-flags {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	flex: none;
+}
+
+.audio-flag-btn {
+	display: inline-grid;
+	place-items: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 3px;
+	border: 1px solid var(--workbench-border-strong);
+	background: var(--workbench-viewer);
+	color: var(--muted-foreground);
+	font-size: 10px;
+	font-weight: 600;
+	transition:
+		background-color 120ms ease-out,
+		border-color 120ms ease-out,
+		color 120ms ease-out;
+}
+
+.audio-flag-btn svg {
+	width: 11px;
+	height: 11px;
+	stroke-width: 1.75;
+}
+
+.audio-flag-btn[data-kind="mute"][aria-pressed="true"] {
+	border-color: var(--audio-playhead);
+	background: color-mix(in oklch, var(--audio-playhead) 28%, var(--workbench));
+	color: var(--workbench-foreground);
+}
+
+.audio-flag-btn[data-kind="solo"][aria-pressed="true"] {
+	border-color: var(--audio-solo-accent);
+	background: color-mix(
+		in oklch,
+		var(--audio-solo-accent) 28%,
+		var(--workbench)
+	);
+	color: var(--workbench-foreground);
+}
+
+.audio-flag-btn[data-kind="lock"][aria-pressed="true"] {
+	border-color: var(--workbench-focus);
+	background: color-mix(in oklch, var(--workbench-focus) 22%, var(--workbench));
+	color: var(--workbench-foreground);
+}
+
+.audio-flag-delete {
+	border-color: transparent;
+	background: transparent;
+	opacity: 0.55;
+}
+
+.audio-flag-delete:hover:not(:disabled) {
+	opacity: 1;
+	color: var(--workbench-foreground);
+	background: var(--workbench-hover);
+}
+
+.audio-head-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	font-size: 10.5px;
+	color: var(--muted-foreground);
+	font-variant-numeric: tabular-nums;
+}
+
+.audio-head-pan-btn {
+	padding: 1px 4px;
+	border-radius: 3px;
+	font:
+		500 10px / 1.2 ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+	color: var(--muted-foreground);
+	font-variant-numeric: tabular-nums;
+}
+
+.audio-head-pan-btn:hover {
+	background: var(--workbench-hover);
+	color: var(--workbench-foreground);
+}
+
+.audio-head-meter-well {
+	display: flex;
+	align-items: stretch;
+	padding: 3px 3px;
+	border: 1px solid var(--workbench-border);
+	border-radius: 3px;
+	background: var(--audio-meter-bg);
+}
+
+/* Track Lanes */
+
+.audio-tl-lane {
+	position: relative;
+	flex: 1;
+	background: var(--workbench-lane);
+}
+
+.audio-tl-row:nth-of-type(even) .audio-tl-lane {
+	background: var(--workbench-lane-alt);
+}
+
+.audio-tl-row[data-focused="true"] .audio-tl-lane {
+	background: color-mix(
+		in oklch,
+		var(--audio-clip-stripe) 3%,
+		var(--workbench-lane)
+	);
+}
+
+.audio-tl[data-tool="range"] .audio-tl-lane,
+.audio-tl[data-tool="range"] .audio-tl-clip {
+	cursor: text;
+}
+
+.audio-tl[data-tool="blade"] .audio-tl-lane,
+.audio-tl[data-tool="blade"] .audio-tl-clip {
+	cursor: crosshair;
+}
+
+.audio-tl-add-row {
+	height: 36px;
+	border-bottom: 0;
+}
+
+.audio-tl-add-row .audio-tl-head {
+	display: flex;
+	align-items: center;
+	box-shadow: none;
+	padding: 4px 8px;
+}
+
+.audio-tl-add-track {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 26px;
+	padding: 0 8px;
+	border-radius: 5px;
+	color: var(--muted-foreground);
+	font-size: 12px;
+	font-weight: 500;
+	transition:
+		background-color 140ms ease-out,
+		color 140ms ease-out;
+}
+
+.audio-tl-add-track svg {
+	width: 13px;
+	height: 13px;
+	stroke-width: 1.75;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.audio-tl-add-track:hover {
+		background: var(--workbench-hover);
+		color: var(--workbench-foreground);
+	}
+}
+
+.audio-tl-lane-empty {
+	flex: 1;
+}
+
+/* ── Fairlight Audio Clips, Waveforms, Fades, Crossfades ─ */
+
+.audio-tl-clip {
+	position: absolute;
+	top: 3px;
+	bottom: 3px;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	border-radius: 4px;
+	background: var(--audio-clip);
+	box-shadow:
+		inset 0 1px 0 var(--audio-clip-top-edge),
+		inset 0 0 0 1px var(--audio-clip-border);
+	cursor: grab;
+	touch-action: none;
+}
+
+.audio-tl-clip:active {
+	cursor: grabbing;
+}
+
+.audio-tl-clip[data-selected="true"] {
+	box-shadow:
+		inset 0 0 0 1.5px var(--workbench-selected),
+		0 0 0 1px var(--workbench-selected);
+	z-index: 2;
+}
+
+.audio-tl-clip-body {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+
+.audio-waveform {
+	display: block;
+	width: 100%;
+	height: 100%;
+	color: var(--audio-clip-wave);
+}
+
+.audio-inspector-section .audio-waveform,
+.audio-ws [aria-label="Audio files"] .audio-waveform {
+	color: var(--audio-clip-stripe);
+}
+
+.audio-tl-clip-label {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 2;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 7px 3px;
+	background: linear-gradient(
+		to top,
+		oklch(0 0 none / 0.24) 0%,
+		transparent 100%
+	);
+	color: var(--audio-clip-label);
+	font-size: 11.5px;
+	font-weight: 600;
+	line-height: 1.25;
+	text-shadow: 0 1px 2px var(--audio-clip-label-shadow);
+	white-space: nowrap;
+	pointer-events: none;
+}
+
+.audio-tl-clip-label span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.audio-tl-clip-label em {
+	font-style: normal;
+	padding: 0 4px;
+	border-radius: 3px;
+	background: oklch(0 0 none / 0.32);
+	color: var(--audio-clip-label);
+	font-size: 10px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.audio-fade-shade {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+
+.audio-fade-shade polygon {
+	fill: var(--audio-fade-shade);
+	stroke: none;
+}
+
+.audio-fade-shade polyline {
+	fill: none;
+	stroke: var(--audio-fade-stroke);
+	stroke-width: 1.5;
+	vector-effect: non-scaling-stroke;
+}
+
+.audio-fade-handle {
+	position: absolute;
+	top: 2px;
+	width: 9px;
+	height: 9px;
+	border-radius: 2px;
+	background: var(--audio-handle-bg);
+	box-shadow: 0 0 0 1px var(--audio-handle-ring);
+	opacity: 0.48;
+	cursor: ew-resize;
+	touch-action: none;
+	z-index: 8;
+	transition:
+		opacity 140ms ease-out,
+		transform 140ms var(--audio-ease-out);
+}
+
+.audio-tl-clip:hover .audio-fade-handle,
+.audio-fade-handle[data-active="true"],
+.audio-fade-handle:hover {
+	opacity: 1;
+}
+
+.audio-fade-handle::after {
+	content: "";
+	position: absolute;
+	inset: -6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.audio-fade-handle:hover {
+		transform: scale(1.25);
+	}
+}
+
+.audio-gain-line {
+	position: absolute;
+	left: 0;
+	right: 0;
+	height: 9px;
+	margin-top: -4.5px;
+	cursor: ns-resize;
+	touch-action: none;
+	z-index: 3;
+}
+
+.audio-gain-line::before {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 4px;
+	height: 1px;
+	background: var(--audio-gain-line);
+	transition:
+		transform 140ms var(--audio-ease-out),
+		background-color 140ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.audio-gain-line:hover::before {
+		transform: scaleY(2);
+		background: var(--audio-clip-label);
+	}
+}
+
+.audio-trim-edge {
+	position: absolute;
+	top: 15px;
+	bottom: 0;
+	width: 7px;
+	cursor: ew-resize;
+	touch-action: none;
+	z-index: 5;
+}
+
+.audio-trim-edge[data-edge="in"] {
+	left: 0;
+}
+
+.audio-trim-edge[data-edge="out"] {
+	right: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.audio-trim-edge[data-edge="in"]:hover {
+		background: linear-gradient(
+			to right,
+			var(--workbench-selected) 2px,
+			transparent 2px
+		);
+	}
+
+	.audio-trim-edge[data-edge="out"]:hover {
+		background: linear-gradient(
+			to left,
+			var(--workbench-selected) 2px,
+			transparent 2px
+		);
+	}
+}
+
+.audio-tl-xfade {
+	position: absolute;
+	top: 3px;
+	bottom: 3px;
+	z-index: 6;
+	display: grid;
+	place-items: center;
+	padding: 0;
+	border-radius: 3px;
+	background: var(--audio-xfade-bg);
+	box-shadow: inset 0 0 0 1px var(--workbench-border-strong);
+	color: var(--workbench-foreground);
+	font-size: 10px;
+	font-variant-numeric: tabular-nums;
+	overflow: visible;
+	cursor: pointer;
+}
+
+.audio-tl-xfade[data-selected="true"] {
+	box-shadow: inset 0 0 0 1.5px var(--workbench-selected);
+}
+
+.audio-tl-xfade[data-limited="true"] {
+	box-shadow: inset 0 0 0 1.5px var(--audio-meter-mid);
+}
+
+.audio-tl-xfade svg {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	fill: none;
+	stroke: var(--audio-xfade-stroke);
+	stroke-width: 1.25;
+}
+
+.audio-tl-xfade svg polyline {
+	vector-effect: non-scaling-stroke;
+}
+
+.audio-tl-xfade-badge {
+	position: relative;
+	padding: 2px 5px;
+	border-radius: 4px;
+	border: 1px solid var(--workbench-border-strong);
+	background: var(--audio-xfade-chip-bg);
+	white-space: nowrap;
+	pointer-events: none;
+}
+
+.audio-tl-xfade-edge {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 8px;
+	cursor: ew-resize;
+	touch-action: none;
+}
+
+.audio-tl-xfade-edge[data-side="start"] {
+	left: -4px;
+}
+
+.audio-tl-xfade-edge[data-side="end"] {
+	right: -4px;
+}
+
+.audio-tl-edit-point {
+	position: absolute;
+	bottom: 22px;
+	z-index: 7;
+	display: grid;
+	place-items: center;
+	width: 20px;
+	height: 20px;
+	margin-left: -10px;
+	border-radius: 999px;
+	background: var(--workbench-control);
+	color: var(--workbench-control-foreground);
+	box-shadow: 0 1px 3px oklch(0 0 none / 0.45);
+	opacity: 0.45;
+	transition:
+		opacity 140ms ease-out,
+		transform 140ms var(--audio-ease-out);
+}
+
+.audio-tl-edit-point::after {
+	content: "";
+	position: absolute;
+	inset: -6px;
+}
+
+.audio-tl-edit-point svg {
+	width: 12px;
+	height: 12px;
+	stroke-width: 2;
+}
+
+.audio-tl-lane:hover .audio-tl-edit-point,
+.audio-tl-edit-point:hover,
+.audio-tl-edit-point:focus-visible {
+	opacity: 1;
+	transform: scale(1.08);
+}
+
+.audio-tl-range {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	z-index: 8;
+	background: color-mix(in oklch, var(--workbench-selected) 20%, transparent);
+	border-inline: 1.5px solid var(--workbench-selected);
+	pointer-events: none;
+}
+
+.audio-tl-drop,
+.audio-tl-blade {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	z-index: 9;
+	width: 2px;
+	margin-left: -1px;
+	background: var(--workbench-focus);
+	pointer-events: none;
+}
+
+.audio-tl-blade {
+	width: 1px;
+	background: var(--audio-playhead);
+}
+
+/* ── Inspector Waveform Window & Crossfade Curve SVG ───── */
+
+.audio-source-map-window {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	background: color-mix(in oklch, var(--workbench-selected) 22%, transparent);
+	border-inline: 1.5px solid var(--workbench-selected);
+	pointer-events: none;
+}
+
+.audio-xfade-preview polyline {
+	fill: none;
+	stroke-width: 2;
+}
+
+.audio-xfade-preview polyline.out {
+	stroke: var(--workbench-selected);
+}
+
+.audio-xfade-preview polyline.in {
+	stroke: var(--audio-meter-low);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.audio-ws *,
+	.audio-ws *::before,
+	.audio-ws *::after {
+		transition-duration: 0.01ms !important;
+		animation-duration: 0.01ms !important;
+	}
+}
+
+@media (prefers-contrast: more) {
+	.audio-tl-clip {
+		box-shadow: inset 0 0 0 1.5px var(--audio-clip-label);
+	}
+
+	.audio-tl-xfade {
+		box-shadow: inset 0 0 0 1.5px var(--workbench-foreground);
+	}
+}

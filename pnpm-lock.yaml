@@ -22,6 +22,9 @@ importers:
       '@base-ui/react':
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@mediabunny/mp3-encoder':
+        specifier: ^1.66.4
+        version: 1.66.4(mediabunny@1.65.2(patch_hash=1cdfb64aa776328ff69ea1b0611130582ca758605a5ad5d7c3f64d93851f86e0))
       '@tanstack/react-router':
         specifier: ^1.170.18
         version: 1.170.18(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -1065,6 +1068,11 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
+  '@mediabunny/mp3-encoder@1.66.4':
+    resolution: {integrity: sha512-nX+T/Xp4T5pXUuevGxcIyvuntDtxppqzfaXOzBgHkyjW3HLIPNTeX9FRHUVCFH7vtiG+5hrKsgHgFL+vGlHd9w==}
+    peerDependencies:
+      mediabunny: ^1.0.0
 
   '@napi-rs/wasm-runtime@1.1.6':
     resolution: {integrity: sha512-ZLv/JdUfkvOy9eCnnBaGfiO+XimbjebAeO+MRQqD/B+FR1tnRN0tpKSJHRbE8sFfS6aqsXZ67TQjfwfsxULVbg==}
@@ -5831,6 +5839,10 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
+
+  '@mediabunny/mp3-encoder@1.66.4(mediabunny@1.65.2(patch_hash=1cdfb64aa776328ff69ea1b0611130582ca758605a5ad5d7c3f64d93851f86e0))':
+    dependencies:
+      mediabunny: 1.65.2(patch_hash=1cdfb64aa776328ff69ea1b0611130582ca758605a5ad5d7c3f64d93851f86e0)
 
   '@napi-rs/wasm-runtime@1.1.6(@emnapi/core@1.11.2)(@emnapi/runtime@1.11.2)':
     dependencies:

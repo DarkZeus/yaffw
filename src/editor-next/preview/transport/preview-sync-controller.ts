@@ -302,6 +302,8 @@ export function createPreviewSyncController(
 			)
 				? nextTimeSeconds
 				: null;
+		} else {
+			pendingVideoFollowerSeekSeconds = null;
 		}
 
 		if (isAudioMasterActive()) {
@@ -318,10 +320,12 @@ export function createPreviewSyncController(
 		return true;
 	}
 
-	function stopAtAudioMediaEnd(video: PreviewMediaTransportHandle) {
-		pendingVideoFollowerSeekSeconds = bindings.durationUs / 1_000_000;
+	function stopAtAudioMediaEnd(video: PreviewMediaTransportHandle | null) {
+		pendingVideoFollowerSeekSeconds = video
+			? bindings.durationUs / 1_000_000
+			: null;
 		pausePlayback();
-		setVideoFollowerTime(video, bindings.durationUs);
+		if (video) setVideoFollowerTime(video, bindings.durationUs);
 		setPlayheadUs(bindings.durationUs);
 	}
 
@@ -359,6 +363,11 @@ export function createPreviewSyncController(
 	}
 
 	function seekWithScrubPreview(nextPlayheadUs: MediaTimeUs) {
+		if (!bindings.getVideo() && !isNativeVideoClockActive()) {
+			seekToUs(nextPlayheadUs);
+			return;
+		}
+
 		if (isAudioMasterActive() && playback.phase === "resuming") {
 			seekToUs(nextPlayheadUs);
 			return;
@@ -374,7 +383,6 @@ export function createPreviewSyncController(
 
 	async function startPlayback(recover = false) {
 		const video = bindings.getVideo();
-		if (!video) return;
 
 		if (bindings.previewClockMode === "audio-master-pending") {
 			if (!recover && !playback.request) {
@@ -389,6 +397,7 @@ export function createPreviewSyncController(
 		const engine = bindings.getAudioEngine();
 		const audioMaster = isAudioMasterActive();
 		if (audioMaster && !engine) return;
+		if (!audioMaster && !video) return;
 
 		const audioState = audioMaster ? engine?.getPlaybackState() : undefined;
 		if (audioState === "closed") {
@@ -415,8 +424,10 @@ export function createPreviewSyncController(
 
 		try {
 			if (audioMaster && engine) {
-				video.muted = true;
-				restoreVideoRate(video);
+				if (video) {
+					video.muted = true;
+					restoreVideoRate(video);
+				}
 				let videoReady: Promise<void> | undefined;
 
 				if (!recover) {
@@ -426,7 +437,9 @@ export function createPreviewSyncController(
 					const start = resolveAudioMasterPlaybackStartSeconds({
 						currentTime: resumingPausedWindow
 							? engine.getCurrentTime()
-							: video.currentTime,
+							: video
+								? video.currentTime
+								: playheadUs / 1_000_000,
 						durationUs: bindings.durationUs,
 						pendingSeekSeconds: pendingSeek,
 						playheadUs,
@@ -437,23 +450,27 @@ export function createPreviewSyncController(
 
 					if (!resumingPausedWindow) {
 						void engine.setTime(start);
-						if (pendingSeek !== null) {
-							bindings.scrubPreview?.onNativeSeekRequested(startUs);
-							setVideoFollowerTime(video, startUs);
-						}
-						const waitForFragment =
-							pendingSeek !== null ? bindings.waitForFragment : undefined;
-						const needsSeekSettle = video.seeking === true;
-						if (waitForFragment || needsSeekSettle) {
-							const ownsRequest = () => playback.request === request;
-							videoReady = (async () => {
-								if (waitForFragment) {
-									await waitForFragment(start, ownsRequest);
-								}
-								if (ownsRequest() && video.seeking === true) {
-									await waitForVideoSeeked(video);
-								}
-							})();
+						if (!video) {
+							pendingVideoFollowerSeekSeconds = null;
+						} else {
+							if (pendingSeek !== null) {
+								bindings.scrubPreview?.onNativeSeekRequested(startUs);
+								setVideoFollowerTime(video, startUs);
+							}
+							const waitForFragment =
+								pendingSeek !== null ? bindings.waitForFragment : undefined;
+							const needsSeekSettle = video.seeking === true;
+							if (waitForFragment || needsSeekSettle) {
+								const ownsRequest = () => playback.request === request;
+								videoReady = (async () => {
+									if (waitForFragment) {
+										await waitForFragment(start, ownsRequest);
+									}
+									if (ownsRequest() && video.seeking === true) {
+										await waitForVideoSeeked(video);
+									}
+								})();
+							}
 						}
 					}
 				}
@@ -464,6 +481,8 @@ export function createPreviewSyncController(
 				await engine.play(videoReady);
 				return;
 			}
+
+			if (!video) return;
 
 			if (previewScrubActive || bindings.scrubPreview?.hasTarget()) {
 				const targetUs = playheadUs;
@@ -561,7 +580,7 @@ export function createPreviewSyncController(
 	function syncAudioPlayback() {
 		const engine = boundAudioEngine;
 		const video = bindings.getVideo();
-		if (!isAudioMasterActive() || !engine || !video) return;
+		if (!isAudioMasterActive() || !engine) return;
 
 		const state = engine.getPlaybackState();
 		setAudioPlaybackState(state);
@@ -582,7 +601,7 @@ export function createPreviewSyncController(
 				state === "playing" &&
 				followerStart?.request === request &&
 				phase !== "playing" &&
-				!video.paused
+				(!video || !video.paused)
 			) {
 				setPlayback({ phase: "playing", request });
 			}
@@ -602,7 +621,7 @@ export function createPreviewSyncController(
 				!bindings.scrubPreview?.hasTarget()
 			) {
 				const time = secondsToMicroseconds(engine.getCurrentTime());
-				setVideoFollowerTime(video, time);
+				if (video) setVideoFollowerTime(video, time);
 				setPlayheadUs(time);
 			}
 			return;
@@ -622,6 +641,13 @@ export function createPreviewSyncController(
 
 		const start = { request };
 		followerStart = start;
+
+		if (!video) {
+			pendingVideoFollowerSeekSeconds = null;
+			setPlayback({ phase: "playing", request });
+			return;
+		}
+
 		video.muted = true;
 		restoreVideoRate(video);
 
@@ -687,16 +713,17 @@ export function createPreviewSyncController(
 
 	function syncPlayheadWithNativeVideo(options?: PreviewSyncOptions) {
 		const video = bindings.getVideo();
+		const audioMaster = isAudioMasterActive();
 		if (
-			!video ||
 			previewScrubActive ||
-			(isNativeVideoClockActive() && video.ended)
+			(!video && !audioMaster) ||
+			(video && isNativeVideoClockActive() && video.ended)
 		) {
 			return;
 		}
 
-		const audioMaster = isAudioMasterActive();
 		const engine = audioMaster ? bindings.getAudioEngine() : null;
+		if (!video && !engine) return;
 		const isPlaying = playback.phase === "playing";
 		const renderingPlaybackActive = Boolean(
 			playback.request &&
@@ -706,6 +733,7 @@ export function createPreviewSyncController(
 		if (scrubOwnsPlayhead && !(engine && renderingPlaybackActive)) return;
 
 		if (
+			video &&
 			audioMaster &&
 			!isPlaying &&
 			!playback.request &&
@@ -743,7 +771,10 @@ export function createPreviewSyncController(
 			return;
 		}
 
-		const transportTimeSeconds = engine?.getCurrentTime() ?? video.currentTime;
+		if (!video && !renderingPlaybackActive) return;
+
+		const transportTimeSeconds =
+			engine?.getCurrentTime() ?? video?.currentTime ?? playheadUs / 1_000_000;
 		const renderingPlayheadUs = secondsToMicroseconds(transportTimeSeconds);
 		if (renderingPlaybackActive && wrapSelectionLoopAt(renderingPlayheadUs)) {
 			return;
@@ -759,6 +790,7 @@ export function createPreviewSyncController(
 		if (scrubOwnsPlayhead || videoBufferingRequest) return;
 
 		if (
+			video &&
 			pendingVideoFollowerSeekSeconds !== null &&
 			followerSeekHasSettled({
 				frameDurationUs: bindings.frameDurationUs,
@@ -770,7 +802,7 @@ export function createPreviewSyncController(
 		}
 
 		const nowMs = options?.timestampMs ?? browserNowMs();
-		if (audioMaster && engine && renderingPlaybackActive) {
+		if (video && audioMaster && engine && renderingPlaybackActive) {
 			applyFollowerSyncPlan(video, transportTimeSeconds, nowMs);
 		}
 
@@ -921,9 +953,7 @@ export function createPreviewSyncController(
 	}
 
 	function attachAudioEngine() {
-		const nextEngine = isAudioMasterActive() ? bindings.getAudioEngine() : null;
-		const video = bindings.getVideo();
-		const target = nextEngine && video ? nextEngine : null;
+		const target = isAudioMasterActive() ? bindings.getAudioEngine() : null;
 		if (target === boundAudioEngine) {
 			if (!target) setAudioPlaybackState("paused");
 			return;

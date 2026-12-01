@@ -27,12 +27,11 @@ export type PreviewApertureLayout = {
 };
 
 export function usePreviewApertureLayout(
-	asset: Pick<ReadyMediaAsset, "tracks">,
+	previewDisplayAspectRatio: number,
 ): PreviewApertureLayout {
 	const previewSurfaceRef = useRef<HTMLElement | null>(null);
 	const [previewSurfaceSize, setPreviewSurfaceSize] =
 		useState<PreviewApertureSurfaceSize | null>(null);
-	const previewDisplayAspectRatio = getPreviewDisplayAspectRatio(asset);
 
 	useLayoutEffect(() => {
 		const previewSurface = previewSurfaceRef.current;

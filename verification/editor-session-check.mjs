@@ -61,7 +61,7 @@ try {
 			buffer: Buffer.from("This is not a media container."),
 		});
 		await page
-			.getByRole("heading", { name: "Couldn’t open video", exact: true })
+			.getByRole("heading", { name: "Couldn’t open file", exact: true })
 			.waitFor();
 		assert.equal(await input.isEnabled(), true);
 		assert.equal(await page.locator("video").count(), 0);
@@ -108,7 +108,7 @@ try {
 				.getByRole("button", { name: "Close file", exact: true })
 				.click();
 			await page
-				.getByRole("heading", { name: "Open a video", exact: true })
+				.getByRole("heading", { name: "Open a media file", exact: true })
 				.waitFor();
 			assert.equal(await input.isEnabled(), true);
 			assert.equal(await page.locator("video").count(), 0);

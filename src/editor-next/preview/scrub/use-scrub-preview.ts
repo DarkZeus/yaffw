@@ -69,6 +69,7 @@ export function useScrubPreview({
 	const sessionRef = useRef<ScrubSession | null>(null);
 	const [visible, setVisible] = useState(false);
 	const primaryVideoTrack = asset.tracks.video[0];
+	const hasVideoTrack = asset.tracks.video.length > 0;
 
 	const getRenderer = useCallback((): ScrubSurfaceRenderer | null => {
 		const canvas = canvasRef.current;
@@ -89,6 +90,12 @@ export function useScrubPreview({
 	}, []);
 
 	useEffect(() => {
+		if (!hasVideoTrack) {
+			sessionRef.current = null;
+			rendererRef.current?.clearCache();
+			setVisible(false);
+			return;
+		}
 		void warmScrubGpuDevice();
 		rendererRef.current?.clearCache();
 		setVisible(false);
@@ -204,6 +211,7 @@ export function useScrubPreview({
 	}, [
 		activeMediaAssetCleanupScope,
 		getRenderer,
+		hasVideoTrack,
 		primaryVideoTrack?.height,
 		primaryVideoTrack?.width,
 		source,

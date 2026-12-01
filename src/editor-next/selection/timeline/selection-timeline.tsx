@@ -1,11 +1,4 @@
-import {
-	AudioWaveform,
-	Film,
-	LocateFixed,
-	RotateCcw,
-	ZoomIn,
-	ZoomOut,
-} from "lucide-react";
+import { AudioWaveform, Film, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import {
 	type MouseEvent as ReactMouseEvent,
 	type PointerEvent as ReactPointerEvent,
@@ -30,6 +23,11 @@ import {
 	minimumSelectionDurationUs,
 	selectionRangeForDuration,
 } from "@/editor-core/selection";
+import {
+	PlayheadCapSvg,
+	PlayheadCenterButton,
+	useTimelinePinchZoom,
+} from "@/editor-timeline";
 import {
 	cancelBrowserFrame,
 	requestBrowserFrame,
@@ -141,16 +139,37 @@ export function SelectionTimeline({
 		trackRef,
 		zoom,
 	});
+	const pxPerSecond =
+		timelineViewport && asset.durationUs > 0
+			? timelineViewport.trackWidthPx / (asset.durationUs / 1_000_000)
+			: 0;
+	useTimelinePinchZoom({
+		active: true,
+		scrollContainerRef,
+		headerWidthPx: TIMELINE_LANE_HEADER_WIDTH_PX,
+		zoom,
+		minZoom: MINIMUM_TIMELINE_ZOOM,
+		maxZoom: MAXIMUM_TIMELINE_ZOOM,
+		pxPerUnit: pxPerSecond,
+		playheadUnit: (readLivePlayheadUs?.() ?? playheadUs) / 1_000_000,
+		onZoomChange: setZoom,
+	});
+	const hasVideoTracks = asset.tracks.video.length > 0;
 	const videoStripThumbnailWindow = useMemo(
 		() =>
-			timelineViewport
+			hasVideoTracks && timelineViewport
 				? createVideoStripThumbnailWindow({
 						assetDurationUs: asset.durationUs,
 						frameDurationUs: asset.frameTiming.frameDurationUs,
 						viewport: timelineViewport,
 					})
 				: null,
-		[asset.durationUs, asset.frameTiming.frameDurationUs, timelineViewport],
+		[
+			asset.durationUs,
+			asset.frameTiming.frameDurationUs,
+			hasVideoTracks,
+			timelineViewport,
+		],
 	);
 	const laneStates = useWaveformLaneStates({
 		activeMediaAssetCleanupScope,
@@ -160,7 +179,8 @@ export function SelectionTimeline({
 	});
 	const videoStripState = useVideoStripThumbnails({
 		activeMediaAssetCleanupScope,
-		asset,
+		assetDurationUs: asset.durationUs,
+		hasVideo: hasVideoTracks,
 		source,
 		thumbnailWindow: videoStripThumbnailWindow,
 		videoStripThumbnailLoader,
@@ -581,13 +601,15 @@ export function SelectionTimeline({
 							}
 							data-testid="selection-timeline-lane-surface"
 						>
-							<VideoThumbnailStrip
-								durationUs={asset.durationUs}
-								onMouseDown={seekFromLaneMouseFallback}
-								onPointerDown={seekFromLanePointer}
-								laneHeaderWidthPx={TIMELINE_LANE_HEADER_WIDTH_PX}
-								state={videoStripState}
-							/>
+							{hasVideoTracks ? (
+								<VideoThumbnailStrip
+									durationUs={asset.durationUs}
+									onMouseDown={seekFromLaneMouseFallback}
+									onPointerDown={seekFromLanePointer}
+									laneHeaderWidthPx={TIMELINE_LANE_HEADER_WIDTH_PX}
+									state={videoStripState}
+								/>
+							) : null}
 							{hasAudioTracks && (
 								<div className="relative" data-testid="selection-audio-lanes">
 									{asset.tracks.audio.map((track, trackIndex) => (
@@ -691,7 +713,7 @@ export function SelectionTimeline({
 									type="button"
 								>
 									<span className="relative block w-0.5 bg-workbench-playhead">
-										<span className="absolute -top-1 left-1/2 h-0 w-0 -translate-x-1/2 border-x-[7px] border-t-[10px] border-x-transparent border-t-workbench-playhead" />
+										<PlayheadCapSvg className="absolute -top-1.5 left-1/2 size-3.5 -translate-x-1/2 fill-workbench-playhead drop-shadow-sm" />
 									</span>
 								</button>
 							</div>
@@ -775,18 +797,10 @@ const SelectionTimelineToolbar = memo(function SelectionTimelineToolbar({
 			>
 				<ZoomIn data-icon="inline-start" />
 			</Button>
-			<Button
-				aria-label="Keep playhead centered"
-				aria-pressed={playheadFollowEnabled}
-				className="cinema-toggle-button inline-flex size-8 rounded border-workbench-border bg-workbench-viewer text-muted-foreground hover:bg-workbench-hover hover:text-foreground sm:size-7"
-				onClick={onFollowToggle}
-				size="icon"
-				title="Keep playhead centered"
-				type="button"
-				variant="outline"
-			>
-				<LocateFixed data-icon="inline-start" />
-			</Button>
+			<PlayheadCenterButton
+				onToggle={onFollowToggle}
+				pressed={playheadFollowEnabled}
+			/>
 		</div>
 	);
 });

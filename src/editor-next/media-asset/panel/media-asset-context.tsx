@@ -63,6 +63,7 @@ export const MediaAssetContextPanel = memo(function MediaAssetContextPanel({
 }: MediaAssetContextPanelProps) {
 	const primaryVideoTrack = asset.tracks.video[0];
 	const primaryAudioTrack = asset.tracks.audio[0];
+	const hasVideoTracks = asset.tracks.video.length > 0;
 	const sourceFileSize = formatFileSize(asset.provenance.sizeBytes);
 	const frameTiming = formatFrameTiming(asset);
 	const selectionDurationUs = Math.max(0, selection.endUs - selection.startUs);
@@ -111,7 +112,18 @@ export const MediaAssetContextPanel = memo(function MediaAssetContextPanel({
 							label="Codec"
 							value={formatAssetCodecSummary(asset)}
 						/>
-						<CompactMetric label="Frames" value={frameTiming} />
+						{hasVideoTracks ? (
+							<CompactMetric label="Frames" value={frameTiming} />
+						) : (
+							<CompactMetric
+								label="Audio"
+								value={
+									primaryAudioTrack
+										? formatAudioTrackMeta(primaryAudioTrack)
+										: "Unknown"
+								}
+							/>
+						)}
 					</div>
 				</div>
 
@@ -512,24 +524,29 @@ function MediaAnalysisSection({
 	sourceFileSize: string;
 }) {
 	const [open, setOpen] = useState(false);
+	const hasVideoTracks = asset.tracks.video.length > 0;
 	const visibleGroups: AnalysisFactGroup[] = open
 		? [
 				{
 					facts: sourceAnalysisFactsForAsset(asset, sourceFileSize),
 					title: "Source context",
 				},
-				{
-					facts: videoAnalysisFactsForAsset(
-						primaryVideoTrack,
-						asset,
-						frameTiming,
-					),
-					title: "Video facts",
-				},
-				{
-					facts: frameTimingAnalysisFacts(asset.frameTiming),
-					title: "Frame timing analysis",
-				},
+				...(hasVideoTracks
+					? [
+							{
+								facts: videoAnalysisFactsForAsset(
+									primaryVideoTrack,
+									asset,
+									frameTiming,
+								),
+								title: "Video facts",
+							},
+							{
+								facts: frameTimingAnalysisFacts(asset.frameTiming),
+								title: "Frame timing analysis",
+							},
+						]
+					: []),
 				{
 					facts: audioAnalysisFactsForAsset(primaryAudioTrack, asset),
 					title: "Audio facts",
@@ -592,8 +609,11 @@ function MediaAnalysisSection({
 }
 
 function formatAssetCodecSummary(asset: ReadyMediaAsset): string {
-	const videoCodec = formatCodec(asset.tracks.video[0]?.codec);
 	const audioCodec = formatCodec(asset.tracks.audio[0]?.codec);
+	if (asset.tracks.video.length === 0 && asset.tracks.audio.length > 0) {
+		return audioCodec.toUpperCase();
+	}
+	const videoCodec = formatCodec(asset.tracks.video[0]?.codec);
 
 	return `${videoCodec.toUpperCase()} / ${audioCodec.toUpperCase()}`;
 }

@@ -14,6 +14,55 @@ export type ResolvedChannelTransform = {
 	resolvedMode: Exclude<AudioTrackChannelMode, "auto-one-sided-stereo">;
 };
 
+export type ChannelActivityAccumulator = {
+	addChannelData: (channelIndex: number, data: Float32Array) => void;
+	finalize: (requestedMode: AudioTrackChannelMode) => ResolvedChannelTransform;
+};
+
+export function createChannelActivityAccumulator(
+	numberOfChannels: number,
+): ChannelActivityAccumulator {
+	const peaks = new Float64Array(numberOfChannels);
+	const squareSums = new Float64Array(numberOfChannels);
+	const counts = new Float64Array(numberOfChannels);
+
+	return {
+		addChannelData(channelIndex, data) {
+			if (channelIndex < 0 || channelIndex >= numberOfChannels) {
+				return;
+			}
+			let peak = peaks[channelIndex];
+			let squareSum = squareSums[channelIndex];
+			for (let index = 0; index < data.length; index += 1) {
+				const sample = data[index];
+				const abs = Math.abs(sample);
+				if (abs > peak) {
+					peak = abs;
+				}
+				squareSum += sample * sample;
+			}
+			peaks[channelIndex] = peak;
+			squareSums[channelIndex] = squareSum;
+			counts[channelIndex] += data.length;
+		},
+		finalize(requestedMode) {
+			if (requestedMode === "preserve" || requestedMode === "average-to-mono") {
+				return {
+					analysis: null,
+					resolvedMode: requestedMode,
+				};
+			}
+
+			const channels = Array.from({ length: numberOfChannels }, (_, index) => ({
+				peak: peaks[index],
+				rms: Math.sqrt(squareSums[index] / Math.max(1, counts[index])),
+			}));
+			const analysis = classifyChannelActivity(channels);
+			return resolveFromChannelAnalysis(analysis, requestedMode);
+		},
+	};
+}
+
 export function resolveChannelTransform(
 	audioBuffer: AudioBuffer,
 	requestedMode: AudioTrackChannelMode,
@@ -25,8 +74,19 @@ export function resolveChannelTransform(
 		};
 	}
 
-	const analysis = analyzeChannelActivity(audioBuffer);
+	const accumulator = createChannelActivityAccumulator(
+		audioBuffer.numberOfChannels,
+	);
+	for (let channel = 0; channel < audioBuffer.numberOfChannels; channel += 1) {
+		accumulator.addChannelData(channel, audioBuffer.getChannelData(channel));
+	}
+	return accumulator.finalize(requestedMode);
+}
 
+function resolveFromChannelAnalysis(
+	analysis: ChannelAnalysis,
+	requestedMode: Exclude<AudioTrackChannelMode, "preserve" | "average-to-mono">,
+): ResolvedChannelTransform {
 	if (requestedMode !== "auto-one-sided-stereo") {
 		return {
 			analysis,
@@ -54,12 +114,9 @@ export function resolveChannelTransform(
 	};
 }
 
-function analyzeChannelActivity(audioBuffer: AudioBuffer): ChannelAnalysis {
-	const channels = Array.from(
-		{ length: audioBuffer.numberOfChannels },
-		(_, channel) => analyzeChannel(audioBuffer.getChannelData(channel)),
-	);
-
+function classifyChannelActivity(
+	channels: { peak: number; rms: number }[],
+): ChannelAnalysis {
 	if (channels.length < 2) {
 		return {
 			channels,
@@ -92,20 +149,44 @@ function analyzeChannelActivity(audioBuffer: AudioBuffer): ChannelAnalysis {
 	};
 }
 
-function analyzeChannel(channelData: Float32Array) {
-	let peak = 0;
-	let squareSum = 0;
-
-	for (const sample of channelData) {
-		const absoluteSample = Math.abs(sample);
-		peak = Math.max(peak, absoluteSample);
-		squareSum += sample * sample;
+export function resolveOneSidedChannelCompensationGain({
+	channelTransform,
+	inputChannelCount,
+	outputChannelCount,
+}: {
+	channelTransform: ResolvedChannelTransform;
+	inputChannelCount: number;
+	outputChannelCount: number;
+}): number {
+	if (channelTransform.analysis === null) {
+		return 1;
 	}
 
-	return {
-		peak,
-		rms: Math.sqrt(squareSum / Math.max(1, channelData.length)),
-	};
+	const resolvedMode = channelTransform.resolvedMode;
+	const sourceChannel =
+		resolvedMode === "use-left-as-mono" ||
+		resolvedMode === "duplicate-left-to-stereo"
+			? 0
+			: resolvedMode === "use-right-as-mono" ||
+				  resolvedMode === "duplicate-right-to-stereo"
+				? Math.min(1, inputChannelCount - 1)
+				: null;
+	if (sourceChannel === null) {
+		return 1;
+	}
+
+	const activeInputChannelCount = channelTransform.analysis.channels.filter(
+		(channel) => isChannelActive(channel),
+	).length;
+	const effectiveOutputChannelCount = Math.max(2, outputChannelCount);
+	const shouldCompensate =
+		channelTransform.analysis.oneSidedStereo !== null &&
+		activeInputChannelCount === 1 &&
+		effectiveOutputChannelCount > activeInputChannelCount;
+
+	return shouldCompensate
+		? Math.sqrt(activeInputChannelCount / effectiveOutputChannelCount)
+		: 1;
 }
 
 export function isChannelActive(channel: {

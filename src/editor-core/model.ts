@@ -114,6 +114,11 @@ export const DEFAULT_OUTPUT_PROFILE = {
 	videoCodec: "h264",
 } as const;
 
+export const DEFAULT_AUDIO_ONLY_OUTPUT_PROFILE = {
+	audioCodec: "aac",
+	container: "m4a",
+} as const;
+
 export type OutputContainerSetting =
 	| {
 			kind: "default-output-profile";
@@ -189,14 +194,31 @@ export type ResolvedOutputPlan = {
 		kind: OutputResolutionSetting["kind"];
 		width: number;
 	};
-	videoCodec: string;
+	videoCodec: string | null;
 	videoQuality: OutputQualitySetting;
 };
 
-export function createDefaultOutputSettings(): OutputSettings {
+export function isAudioOnlyAsset(
+	asset: Pick<ReadyMediaAsset, "tracks">,
+): boolean {
+	return asset.tracks.video.length === 0 && asset.tracks.audio.length > 0;
+}
+
+export function isAudioOnlyOutputPlan(
+	plan: Pick<ResolvedOutputPlan, "videoCodec">,
+): boolean {
+	return plan.videoCodec === null;
+}
+
+export function createDefaultOutputSettings(
+	asset?: Pick<ReadyMediaAsset, "tracks">,
+): OutputSettings {
 	return {
 		audioCodec: {
-			kind: "preserve-source",
+			kind:
+				asset && isAudioOnlyAsset(asset)
+					? "default-output-profile"
+					: "preserve-source",
 		},
 		audioQuality: {
 			kind: "preserve-source",

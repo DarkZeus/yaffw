@@ -160,7 +160,8 @@ function VideoStripThumbnailProbe({
 }) {
 	const state = useVideoStripThumbnails({
 		activeMediaAssetCleanupScope,
-		asset,
+		assetDurationUs: asset.durationUs,
+		hasVideo: asset.tracks.video.length > 0,
 		source,
 		thumbnailWindow,
 		videoStripThumbnailLoader,

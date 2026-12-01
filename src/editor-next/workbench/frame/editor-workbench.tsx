@@ -1,21 +1,24 @@
+import { AlertTriangle, Scissors } from "lucide-react";
 import {
-	AlertCircle,
-	AlertTriangle,
-	FileVideo,
-	Loader2,
-	Scissors,
-	Upload,
-} from "lucide-react";
-import type { ChangeEvent, ReactNode } from "react";
+	type ChangeEvent,
+	type MouseEvent,
+	type ReactNode,
+	useRef,
+} from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import type { ReadyMediaAsset } from "@/editor-core/model";
 import type { RuntimeSupport } from "@/editor-core/runtime-capabilities";
 import type { EditorSessionState } from "@/editor-core/session";
-import { cn } from "@/lib/utils";
-import { localVideoFileAccept, useLocalFileDrop } from "./use-local-file-drop";
-import type { LocalFileDropFeedback } from "./use-local-file-drop";
+import { MediaDropZone } from "@/editor-timeline";
+import { pickLocalFiles } from "@/lib/local-file-picker";
+import {
+	audioExtensions,
+	localMediaFileAccept,
+	useLocalFileDrop,
+	videoExtensions,
+} from "./use-local-file-drop";
 import { WorkbenchAppearance } from "./workbench-appearance";
 
 export type EditorWorkbenchFrameProps = {
@@ -41,7 +44,17 @@ type NonReadyEditorSession = Exclude<
 	{ status: "ready" }
 >;
 
-const supportedFormatLabels = ["MP4", "AVI", "MOV", "MKV", "WebM"];
+const supportedFormatLabels = [
+	"MP4",
+	"MOV",
+	"MKV",
+	"WebM",
+	"WAV",
+	"MP3",
+	"M4A",
+	"FLAC",
+	"OGG",
+];
 const dragPrompts = {
 	accepted: "Release to open",
 	rejected: "Invalid file type",
@@ -164,122 +177,78 @@ function NonReadyImportSurface({
 	const isProcessing = session.status === "loading";
 	const dragState = useLocalFileDrop(session.importEnabled, onLocalFileDropped);
 
+	const standardPicker = useRef(false);
+	function browse(event: MouseEvent<HTMLInputElement>) {
+		if (standardPicker.current) return;
+		const picked = pickLocalFiles({
+			types: [
+				{
+					description: "Video and audio files",
+					accept: {
+						"video/*": videoExtensions,
+						"audio/*": audioExtensions,
+					},
+				},
+			],
+		});
+		if (!picked) return;
+		event.preventDefault();
+		const input = event.currentTarget;
+		function fallback() {
+			standardPicker.current = true;
+			try {
+				input.click();
+			} finally {
+				standardPicker.current = false;
+			}
+		}
+		void picked.then((files) => {
+			if (!files) fallback();
+			else if (files[0]) onLocalFileDropped(files[0]);
+		}, fallback);
+	}
+
 	return (
-		<div className="cinema-import">
-			<div className="flex w-full max-w-xl flex-col gap-8">
-				<header className="grid max-w-xl gap-4 text-left">
-					<h3 className="text-3xl font-medium tracking-[-0.03em] sm:text-4xl">
-						{copy.title}
-					</h3>
-					{copy.description && (
-						<p className="text-xs leading-5 text-muted-foreground">
-							{copy.description}
-						</p>
-					)}
-				</header>
-				<label
-					aria-disabled={!session.importEnabled}
-					aria-busy={isProcessing}
-					className={cn(
-						"relative grid min-h-48 cursor-pointer overflow-hidden rounded-md border border-dashed border-workbench-border-strong bg-workbench-hover px-6 py-8 text-left transition-colors duration-150 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-workbench-focus",
-						dragState === "accepted" &&
-							"border-solid border-workbench-selected bg-workbench-selected/5",
-						dragState === "rejected" &&
-							"border-solid border-destructive bg-destructive/10",
-						isProcessing && "cursor-wait border-solid bg-workbench-disabled/25",
-						!isProcessing &&
-							dragState === "idle" &&
-							"hover:border-workbench-selected/70 hover:bg-workbench-hover/25",
-					)}
-					data-testid="editor-next-drop-zone"
-					htmlFor="editor-next-local-file"
-				>
-					<Input
-						accept={localVideoFileAccept}
-						aria-label="Local media file"
-						className="sr-only"
-						disabled={!session.importEnabled}
-						id="editor-next-local-file"
-						key={localFileInputKey}
-						onChange={onLocalFileSelected}
-						type="file"
-					/>
-					<div className="grid justify-items-start gap-4">
-						<div
-							className={cn(
-								"grid size-9 place-items-center text-muted-foreground transition-[color,transform] duration-200",
-								dragState === "rejected" && "text-destructive",
-								dragState === "accepted" &&
-									"scale-[1.04] text-workbench-selected",
-								isProcessing && "text-workbench-selected",
-							)}
-						>
-							<ImportSurfaceIcon
-								dragState={dragState}
-								isProcessing={isProcessing}
-							/>
-						</div>
-
-						<div className="space-y-1.5">
-							<h4
-								aria-live="polite"
-								className={cn(
-									"text-sm font-semibold tracking-[-0.01em] transition-colors duration-200",
-									dragState === "rejected" && "text-destructive",
-									dragState === "accepted" && "text-workbench-selected",
-									isProcessing && "text-workbench-selected",
-								)}
-							>
-								{dragState !== "idle"
-									? dragPrompts[dragState]
-									: isProcessing
-										? "Opening video…"
-										: "Drop your video or click to browse"}
-							</h4>
-							{dragState === "rejected" && (
-								<p className="text-xs leading-5 text-muted-foreground">
-									Choose a video file.
-								</p>
-							)}
-						</div>
-
-						{!isProcessing ? (
-							<p className="text-[9px] font-medium tracking-[0.08em] text-muted-foreground tabular-nums">
-								{supportedFormatLabels.join("  ·  ")}
-							</p>
-						) : null}
-					</div>
-				</label>
-				{(session.status === "loading" || session.status === "failure") && (
+		<MediaDropZone
+			busy={isProcessing}
+			description={copy.description}
+			disabled={!session.importEnabled}
+			dragState={dragState}
+			dropZoneTestId="editor-next-drop-zone"
+			fileInput={
+				<Input
+					accept={localMediaFileAccept}
+					aria-label="Local media file"
+					className="sr-only"
+					disabled={!session.importEnabled}
+					id="editor-next-local-file"
+					key={localFileInputKey}
+					onChange={onLocalFileSelected}
+					onClick={browse}
+					type="file"
+				/>
+			}
+			footer={
+				session.status === "loading" || session.status === "failure" ? (
 					<div className="px-0.5">
 						<SessionStatusLine session={session} />
 					</div>
-				)}
-			</div>
-		</div>
+				) : undefined
+			}
+			headingLevel="h3"
+			inputHtmlFor="editor-next-local-file"
+			prompt={
+				dragState !== "idle"
+					? dragPrompts[dragState]
+					: isProcessing
+						? "Opening file…"
+						: "Drop a video or audio file or click to browse"
+			}
+			rejectedHint="Choose a video or audio file."
+			supportedFormats={supportedFormatLabels}
+			title={copy.title}
+		/>
 	);
-}
-
-function ImportSurfaceIcon({
-	dragState,
-	isProcessing,
-}: {
-	dragState: LocalFileDropFeedback;
-	isProcessing: boolean;
-}) {
-	if (dragState === "rejected") {
-		return <AlertCircle aria-hidden="true" className="size-6" />;
-	}
-
-	if (dragState === "accepted") {
-		return <FileVideo aria-hidden="true" className="size-6" />;
-	}
-
-	if (isProcessing) {
-		return <Loader2 aria-hidden="true" className="size-6 animate-spin" />;
-	}
-
-	return <Upload aria-hidden="true" className="size-6" />;
 }
 
 function workbenchNonReadyStateCopy(session: NonReadyEditorSession) {
@@ -287,17 +256,17 @@ function workbenchNonReadyStateCopy(session: NonReadyEditorSession) {
 		case "empty":
 			return {
 				description: null,
-				title: "Open a video",
+				title: "Open a media file",
 			};
 		case "failure":
 			return {
-				description: "Try another video.",
-				title: "Couldn’t open video",
+				description: "Try another video or audio file.",
+				title: "Couldn’t open file",
 			};
 		case "loading":
 			return {
 				description: null,
-				title: "Opening video",
+				title: "Opening file",
 			};
 	}
 }

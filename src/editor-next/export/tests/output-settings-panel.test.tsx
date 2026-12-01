@@ -12,6 +12,7 @@ import {
 	createDefaultOutputSettings,
 	type ReadyMediaAsset,
 } from "@/editor-core/model";
+import { ExportInspectorPanel } from "../inspector/export-inspector";
 import { OutputSettingsPanel } from "../inspector/output-settings-panel";
 import {
 	EXPORT_PRESET_STORAGE_KEY,
@@ -266,7 +267,7 @@ describe("Output settings draft transaction", () => {
 			target: { value: "custom-bitrate" },
 		});
 		const bitrate = screen.getByLabelText<HTMLInputElement>(
-			"Custom audio quality bitrate in Mbps",
+			"Custom audio bitrate in Kbps",
 		);
 		fireEvent.change(bitrate, { target: { value: "" } });
 		fireEvent.change(screen.getByLabelText("Audio codec"), {
@@ -278,7 +279,243 @@ describe("Output settings draft transaction", () => {
 		expect(apply.disabled).toBe(true);
 		expect(bitrate.disabled).toBe(false);
 		expect(onApply).not.toHaveBeenCalled();
-		fireEvent.change(bitrate, { target: { value: "0.192" } });
+		fireEvent.change(bitrate, { target: { value: "192" } });
 		expect(apply.disabled).toBe(false);
+	});
+
+	it("auto-replaces an explicit incompatible codec when switching containers", () => {
+		openOutputSettings();
+		fireEvent.click(screen.getByRole("tab", { name: "Video" }));
+		fireEvent.change(screen.getByLabelText("Video codec"), {
+			target: { value: "avc" },
+		});
+		fireEvent.click(screen.getByRole("tab", { name: "General" }));
+		fireEvent.change(screen.getByLabelText("Container"), {
+			target: { value: "webm" },
+		});
+		expect(
+			screen.getByText(/H\.264 is not supported in WebM\. VP9 was selected/i),
+		).toBeTruthy();
+		fireEvent.click(screen.getByRole("tab", { name: "Video" }));
+		expect(screen.getByLabelText<HTMLSelectElement>("Video codec").value).toBe(
+			"vp9",
+		);
+		expect(
+			screen.getByRole<HTMLButtonElement>("button", { name: "Apply" }).disabled,
+		).toBe(false);
+	});
+});
+
+describe("Audio-only Output settings and Export review UX", () => {
+	const audioOnlyAsset: ReadyMediaAsset = {
+		durationUs: 2_000_000,
+		frameTiming: {
+			analysis: null,
+			fps: 30,
+			frameDurationUs: 33_333,
+			reason: "Audio-only media asset.",
+			source: "estimated",
+		},
+		id: "audio-only-asset",
+		label: "voice.wav",
+		provenance: {
+			fileName: "voice.wav",
+			mimeType: "audio/wav",
+			sizeBytes: 4096,
+		},
+		tracks: {
+			audio: [
+				{
+					channels: 2,
+					codec: "pcm-s16",
+					id: "audio-1",
+					kind: "audio",
+					sampleRate: 48_000,
+				},
+			],
+			video: [],
+		},
+	};
+
+	const videoWithAudioAsset: ReadyMediaAsset = {
+		...asset,
+		tracks: {
+			audio: [
+				{
+					channels: 2,
+					codec: "aac",
+					id: "audio-1",
+					kind: "audio",
+					sampleRate: 48_000,
+				},
+			],
+			video: asset.tracks.video,
+		},
+	};
+
+	const includedAudioMix = {
+		finalPeakGuardDb: -1,
+		outputChannels: 2 as const,
+		tracks: {
+			"audio-1": {
+				channelMode: "preserve" as const,
+				include: true,
+				trackId: "audio-1",
+				volumePercent: 100,
+			},
+		},
+	};
+
+	it("disables Video tab and exposes all 6 audio-only formats for audio-only assets", () => {
+		const onApply = vi.fn(() => true);
+		render(
+			<OutputSettingsPanel
+				asset={audioOnlyAsset}
+				audioMix={includedAudioMix}
+				exportRunning={false}
+				onApplyOutputSettings={onApply}
+				outputSettings={createDefaultOutputSettings(audioOnlyAsset)}
+			/>,
+		);
+		click("Output settings");
+
+		const videoTab = screen.getByRole("tab", { name: "Video" });
+		expect(videoTab.getAttribute("aria-disabled")).toBe("true");
+		const containerSelect =
+			screen.getByLabelText<HTMLSelectElement>("Container");
+		const optionValues = Array.from(containerSelect.options).map(
+			(option) => option.value,
+		);
+		expect(optionValues).toEqual([
+			"default-output-profile",
+			"m4a",
+			"wav",
+			"mp3",
+			"flac",
+			"ogg",
+			"adts",
+		]);
+		expect(containerSelect.options[0]?.textContent).toBe(
+			"Default output profile (M4A)",
+		);
+
+		fireEvent.change(containerSelect, { target: { value: "wav" } });
+		fireEvent.click(screen.getByRole("tab", { name: "Audio" }));
+		const audioCodecSelect =
+			screen.getByLabelText<HTMLSelectElement>("Audio codec");
+		const codecValues = Array.from(audioCodecSelect.options).map(
+			(option) => option.value,
+		);
+		expect(codecValues).toContain("pcm-s16");
+		expect(codecValues).toContain("pcm-s24");
+		expect(codecValues).toContain("pcm-f32");
+		expect(codecValues).not.toContain("no-audio");
+		expect(
+			screen.getByText(/Lossless and uncompressed PCM codecs ignore bitrate/i),
+		).toBeTruthy();
+
+		click("Apply");
+		expect(onApply).toHaveBeenCalledOnce();
+	});
+
+	it("supports video-to-audio extraction by selecting an audio-only container and auto-re-enabling audio", () => {
+		const onApply = vi.fn(() => true);
+		const noAudioSettings = createDefaultOutputSettings(videoWithAudioAsset);
+		noAudioSettings.audioCodec = { kind: "no-audio" };
+
+		render(
+			<OutputSettingsPanel
+				asset={videoWithAudioAsset}
+				audioMix={includedAudioMix}
+				exportRunning={false}
+				onApplyOutputSettings={onApply}
+				outputSettings={noAudioSettings}
+			/>,
+		);
+		click("Output settings");
+
+		fireEvent.change(screen.getByLabelText("Container"), {
+			target: { value: "mp3" },
+		});
+		expect(
+			screen.getByRole("tab", { name: "Video" }).getAttribute("aria-disabled"),
+		).toBe("true");
+		expect(
+			screen.getByText(/Audio export was re-enabled automatically/i),
+		).toBeTruthy();
+		expect(
+			screen.getByRole<HTMLButtonElement>("button", { name: "Apply" }).disabled,
+		).toBe(false);
+
+		click("Apply");
+		expect(onApply).toHaveBeenCalledOnce();
+	});
+
+	it("renders audio-only Export review and Generated media summary without video fields or Unknown codec", () => {
+		const settings = createDefaultOutputSettings(audioOnlyAsset);
+		render(
+			<ExportInspectorPanel
+				asset={audioOnlyAsset}
+				audioMix={includedAudioMix}
+				exportState={{
+					delivered: false,
+					generatedMedia: {
+						assetId: audioOnlyAsset.id,
+						createdAtMs: 1,
+						fileName: "voice-export.m4a",
+						id: "gen-1",
+						mimeType: "audio/mp4",
+						outputSettings: settings,
+						resolvedOutput: {
+							audioCodec: "aac",
+							audioQuality: { kind: "preserve-source" },
+							container: {
+								fileExtension: ".m4a",
+								id: "m4a",
+								label: "M4A (AAC)",
+								mimeType: "audio/mp4",
+							},
+							includedAudioTrackCount: 1,
+							videoCodec: null,
+							videoQuality: { kind: "preserve-source" },
+						},
+						selection: { endUs: 2_000_000, startUs: 0 },
+						sizeBytes: 24_000,
+					},
+					job: {
+						cancellation: "available",
+						id: "job-1",
+						progress: { completedRatio: 1, phase: "finalizing" },
+					},
+					status: "succeeded",
+				}}
+				onApplyOutputSettings={() => true}
+				onCancelExport={() => {}}
+				onDownloadGeneratedMedia={() => true}
+				onStartExport={() => {}}
+				outputSettings={settings}
+				runtime={{
+					capabilities: {
+						audioDecoder: true,
+						audioEncoder: true,
+						fileApi: true,
+						mediaSource: true,
+						objectUrl: true,
+						offlineAudioContext: true,
+						videoDecoder: true,
+						videoEncoder: true,
+					},
+					missing: [],
+					supported: true,
+				}}
+				selection={{ endUs: 2_000_000, startUs: 0 }}
+			/>,
+		);
+
+		expect(screen.queryByText("Resolution")).toBeNull();
+		expect(screen.queryByText("Video quality")).toBeNull();
+		expect(screen.getByLabelText("Generated media output").textContent).toBe(
+			"M4A (AAC) · AAC · 24.0 KB",
+		);
 	});
 });

@@ -78,11 +78,15 @@ export function usePreviewVideoSource({
 	const [preview, setPreview] = useState<PreviewSource>({
 		url: "",
 	});
+	const hasVideoTrack = asset.tracks.video.length > 0;
 	const codec = asset.tracks.video[0]?.codec;
 	const audioCodec = asset.tracks.audio[0]?.codec;
 
 	useEffect(() => {
-		if (!video) return;
+		if (!hasVideoTrack || !video) {
+			setPreview((current) => (current.url ? { url: "" } : current));
+			return;
+		}
 		const nativeUrl = URL.createObjectURL(file);
 		let mse: ReturnType<typeof createMsePreview> | undefined;
 		let disposed = false;
@@ -144,7 +148,15 @@ export function usePreviewVideoSource({
 			});
 		}
 		return registration?.dispose ?? dispose;
-	}, [audioCodec, cleanupScope, codec, file, includeAudio, video]);
+	}, [
+		audioCodec,
+		cleanupScope,
+		codec,
+		file,
+		hasVideoTrack,
+		includeAudio,
+		video,
+	]);
 
 	return preview;
 }

@@ -1,3 +1,7 @@
+import {
+	MAX_AUDIO_TRACK_VOLUME_PERCENT,
+	audioTrackVolumePercentToGain,
+} from "@/editor-core/audio-mix";
 import { audioMixPlanTrackOutputChannelCount } from "@/editor-core/audio-mix-plan";
 import type { AudioTrackChannelMode } from "@/editor-core/model";
 import { errorMessage } from "@/lib/error-message";
@@ -19,6 +23,7 @@ import type { PreviewAudioResource } from "../types/preview-audio-resources.type
 import {
 	type ResolvedChannelTransform,
 	resolveChannelTransform,
+	resolveOneSidedChannelCompensationGain,
 } from "./audio-channel-analysis";
 import {
 	type PreviewGainChangeMode,
@@ -72,7 +77,7 @@ export function createPreviewAudioGraph(
 			monitorGain: 0,
 			volumeGain: 1,
 			channelMode: "preserve" as AudioTrackChannelMode,
-			routes: new Map<AudioTrackChannelMode, PreviewAudioTrackChannelRouting>(),
+			routes: new Map<string, PreviewAudioTrackChannelRouting>(),
 			meterTap: null as PreviewAudioMeterTapState | null,
 		};
 	});
@@ -94,19 +99,28 @@ export function createPreviewAudioGraph(
 				track.meterTap = null;
 			}
 		}
-		const mode =
-			track.channelMode === "auto-one-sided-stereo"
-				? resolveChannelTransform(buffer, track.channelMode).resolvedMode
-				: track.channelMode;
-		let route = track.routes.get(mode);
+		const channelTransform = resolveChannelTransform(buffer, track.channelMode);
+		const mode = channelTransform.resolvedMode;
+		const outputCount = audioMixPlanTrackOutputChannelCount({
+			inputChannelCount: buffer.numberOfChannels,
+			resolvedChannelMode: mode,
+		});
+		const compensationGain = resolveOneSidedChannelCompensationGain({
+			channelTransform,
+			inputChannelCount: buffer.numberOfChannels,
+			outputChannelCount: outputCount,
+		});
+		const routeKey = `${mode}:${compensationGain}`;
+		let route = track.routes.get(routeKey);
 		if (!route) {
 			route = createPreviewAudioTrackChannelRouting({
 				audioContext,
 				channelMode: mode,
+				compensationGain,
 				gainNode: track.gainNode,
 				resource: track.resource,
 			});
-			track.routes.set(mode, route);
+			track.routes.set(routeKey, route);
 		}
 		return route.inputNode;
 	}
@@ -152,7 +166,7 @@ export function createPreviewAudioGraph(
 			const track = tracks[index];
 			if (!track) return;
 			track.monitorGain = clampPreviewVolume(monitorGain ?? track.monitorGain);
-			track.volumeGain = clampPreviewVolume(volumeGain ?? track.volumeGain);
+			track.volumeGain = clampTrackVolumeGain(volumeGain ?? track.volumeGain);
 			track.transition.setTarget(
 				track.monitorGain * track.volumeGain,
 				audioContext.currentTime,
@@ -271,11 +285,13 @@ export function createPreviewAudioGraph(
 function createPreviewAudioTrackChannelRouting({
 	audioContext,
 	channelMode,
+	compensationGain = 1,
 	gainNode,
 	resource,
 }: {
 	audioContext: PreviewAudioContextLike;
 	channelMode: AudioTrackChannelMode;
+	compensationGain?: number;
 	gainNode: PreviewAudioGainNodeLike;
 	resource: PreviewAudioResource;
 }): PreviewAudioTrackChannelRouting {
@@ -295,6 +311,14 @@ function createPreviewAudioTrackChannelRouting({
 		Math.max(1, resource.numberOfChannels),
 	);
 	const createdNodes: PreviewAudioNodeLike[] = [splitter];
+	let targetNode: PreviewAudioNodeLike = gainNode;
+	if (compensationGain !== 1) {
+		const compensationNode = audioContext.createGain();
+		compensationNode.gain.value = compensationGain;
+		compensationNode.connect(gainNode);
+		createdNodes.push(compensationNode);
+		targetNode = compensationNode;
+	}
 
 	if (
 		resolvedChannelMode === "use-left-as-mono" ||
@@ -304,7 +328,7 @@ function createPreviewAudioTrackChannelRouting({
 			resolvedChannelMode,
 			resource,
 		);
-		splitter.connect(gainNode, sourceChannelIndex, 0);
+		splitter.connect(targetNode, sourceChannelIndex, 0);
 
 		return {
 			dispose: () => disconnectPreviewAudioNodes(createdNodes),
@@ -322,7 +346,7 @@ function createPreviewAudioTrackChannelRouting({
 		);
 
 		if (!audioContext.createChannelMerger) {
-			splitter.connect(gainNode, sourceChannelIndex, 0);
+			splitter.connect(targetNode, sourceChannelIndex, 0);
 
 			return {
 				dispose: () => disconnectPreviewAudioNodes(createdNodes),
@@ -339,7 +363,7 @@ function createPreviewAudioTrackChannelRouting({
 		createdNodes.push(merger);
 		splitter.connect(merger, sourceChannelIndex, 0);
 		splitter.connect(merger, sourceChannelIndex, 1);
-		merger.connect(gainNode);
+		merger.connect(targetNode);
 
 		return {
 			dispose: () => disconnectPreviewAudioNodes(createdNodes),
@@ -562,10 +586,22 @@ function disconnectPreviewAudioNodes(nodes: PreviewAudioNodeLike[]) {
 	}
 }
 
+const MAX_TRACK_VOLUME_GAIN = audioTrackVolumePercentToGain(
+	MAX_AUDIO_TRACK_VOLUME_PERCENT,
+);
+
 function clampPreviewVolume(volume: number) {
 	if (!Number.isFinite(volume)) {
 		return 1;
 	}
 
 	return Math.max(0, Math.min(volume, 1));
+}
+
+function clampTrackVolumeGain(gain: number) {
+	if (!Number.isFinite(gain)) {
+		return 1;
+	}
+
+	return Math.max(0, Math.min(gain, MAX_TRACK_VOLUME_GAIN));
 }

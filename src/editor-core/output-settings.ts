@@ -4,6 +4,7 @@ import {
 } from "./audio-mix-plan";
 import {
 	type AudioMix,
+	DEFAULT_AUDIO_ONLY_OUTPUT_PROFILE,
 	DEFAULT_OUTPUT_PROFILE,
 	type OutputQualitySetting,
 	type OutputResolutionSetting,
@@ -11,6 +12,7 @@ import {
 	type OutputSubjectiveQuality,
 	type ReadyMediaAsset,
 	type ResolvedOutputPlan,
+	isAudioOnlyAsset,
 } from "./model";
 
 const DOWNSCALE_HEIGHTS = [1440, 1080, 720, 480, 360] as const;
@@ -173,15 +175,28 @@ export function getOutputResolutionChoices(
 		return [preserveSource];
 	}
 
+	const isPortrait = source.height > source.width;
+	const sourceShortEdge = isPortrait ? source.width : source.height;
+
 	return [
 		preserveSource,
-		...DOWNSCALE_HEIGHTS.flatMap((height) => {
-			if (height >= source.height) {
+		...DOWNSCALE_HEIGHTS.flatMap((targetShortEdge) => {
+			if (targetShortEdge >= sourceShortEdge) {
 				return [];
 			}
 
-			const width = roundToEven((height * source.width) / source.height);
-			if (width <= 0 || width >= source.width) {
+			const width = isPortrait
+				? targetShortEdge
+				: roundToEven((targetShortEdge * source.width) / source.height);
+			const height = isPortrait
+				? roundToEven((targetShortEdge * source.height) / source.width)
+				: targetShortEdge;
+			if (
+				width <= 0 ||
+				height <= 0 ||
+				width >= source.width ||
+				height >= source.height
+			) {
 				return [];
 			}
 
@@ -207,6 +222,12 @@ export type DocumentedOutputContainer = {
 	mimeType: string;
 	videoCodecs: string[];
 };
+
+export function isAudioOnlyOutputContainer(
+	container: Pick<DocumentedOutputContainer, "audioCodecs" | "videoCodecs">,
+): boolean {
+	return container.videoCodecs.length === 0 && container.audioCodecs.length > 0;
+}
 
 export type ResolvedOutputAudioProfile =
 	| {
@@ -238,15 +259,20 @@ export function resolveOutputAudioProfile({
 	const container = outputContainerForSetting(
 		outputSettings.container,
 		support,
+		asset,
 	);
 
 	if (!container) {
 		return {
-			error: undocumentedOutputContainerMessage(outputSettings.container),
+			error: undocumentedOutputContainerMessage(
+				outputSettings.container,
+				asset,
+			),
 			kind: "invalid",
 		};
 	}
 
+	const audioOnlyContainer = isAudioOnlyOutputContainer(container);
 	const includedTrackIds = new Set(
 		includedAudioMixPlanTracks(
 			createAudioMixPlan({
@@ -259,10 +285,30 @@ export function resolveOutputAudioProfile({
 		includedTrackIds.has(id),
 	);
 	const sourceCodec = normalizeAudioCodec(includedTracks[0]?.codec);
-	if (
-		outputSettings.audioCodec.kind === "no-audio" ||
-		includedTracks.length === 0
-	) {
+	if (outputSettings.audioCodec.kind === "no-audio") {
+		if (audioOnlyContainer) {
+			return {
+				error: `The selected ${container.label} container is audio-only and cannot be exported with No audio.`,
+				kind: "invalid",
+			};
+		}
+
+		return {
+			audioCodec: undefined,
+			container,
+			includedTrackCount: 0,
+			kind: "resolved",
+		};
+	}
+
+	if (includedTracks.length === 0) {
+		if (audioOnlyContainer) {
+			return {
+				error: `Include at least one audio track to export to the ${container.label} container.`,
+				kind: "invalid",
+			};
+		}
+
 		return {
 			audioCodec: undefined,
 			container,
@@ -273,7 +319,13 @@ export function resolveOutputAudioProfile({
 
 	const requestedCodec =
 		outputSettings.audioCodec.kind === "default-output-profile"
-			? DEFAULT_OUTPUT_PROFILE.audioCodec
+			? audioOnlyContainer
+				? container.audioCodecs.includes(
+						DEFAULT_AUDIO_ONLY_OUTPUT_PROFILE.audioCodec,
+					)
+					? DEFAULT_AUDIO_ONLY_OUTPUT_PROFILE.audioCodec
+					: container.audioCodecs[0]
+				: DEFAULT_OUTPUT_PROFILE.audioCodec
 			: outputSettings.audioCodec.kind === "documented-codec"
 				? normalizeAudioCodec(outputSettings.audioCodec.codec)
 				: sourceCodec;
@@ -316,21 +368,30 @@ export type BrowserLocalOutputSupport = {
 export function outputContainerForSetting(
 	setting: OutputSettings["container"],
 	support: BrowserLocalOutputSupport,
+	asset?: Pick<ReadyMediaAsset, "tracks">,
 ): DocumentedOutputContainer | undefined {
-	const id =
-		setting.kind === "default-output-profile"
-			? DEFAULT_OUTPUT_PROFILE.container
-			: setting.container;
+	const id = defaultOrSelectedContainerId(setting, asset);
 	return support.containers.find((container) => container.id === id);
+}
+
+function defaultOrSelectedContainerId(
+	setting: OutputSettings["container"],
+	asset?: Pick<ReadyMediaAsset, "tracks">,
+): string {
+	if (setting.kind === "default-output-profile") {
+		return asset && isAudioOnlyAsset(asset)
+			? DEFAULT_AUDIO_ONLY_OUTPUT_PROFILE.container
+			: DEFAULT_OUTPUT_PROFILE.container;
+	}
+
+	return setting.container;
 }
 
 function undocumentedOutputContainerMessage(
 	setting: OutputSettings["container"],
+	asset?: Pick<ReadyMediaAsset, "tracks">,
 ): string {
-	const id =
-		setting.kind === "default-output-profile"
-			? DEFAULT_OUTPUT_PROFILE.container
-			: setting.container;
+	const id = defaultOrSelectedContainerId(setting, asset);
 	return `The selected ${id} container is not documented by the browser-local media writer.`;
 }
 
@@ -370,20 +431,26 @@ export function resolveOutputPlan({
 		return audio;
 	}
 
-	const resolution = resolveOutputResolution({
-		asset,
-		setting: outputSettings.resolution,
-	});
-	if (resolution.kind === "invalid") {
-		return resolution;
-	}
+	const audioOnlyOutput = video.videoCodec === null;
+	let resolvedDimensions: { height: number; width: number } | undefined;
 
-	const videoQuality = resolveOutputQuality({
-		mediaKind: "video",
-		setting: outputSettings.videoQuality,
-	});
-	if (videoQuality.kind === "invalid") {
-		return videoQuality;
+	if (!audioOnlyOutput) {
+		const resolution = resolveOutputResolution({
+			asset,
+			setting: outputSettings.resolution,
+		});
+		if (resolution.kind === "invalid") {
+			return resolution;
+		}
+		resolvedDimensions = resolution.dimensions;
+
+		const videoQuality = resolveOutputQuality({
+			mediaKind: "video",
+			setting: outputSettings.videoQuality,
+		});
+		if (videoQuality.kind === "invalid") {
+			return videoQuality;
+		}
 	}
 
 	const audioQuality = resolveOutputQuality({
@@ -406,8 +473,8 @@ export function resolveOutputPlan({
 				mimeType: video.container.mimeType,
 			},
 			includedAudioTrackCount: audio.includedTrackCount,
-			resolution: resolution.dimensions
-				? { ...resolution.dimensions, kind: outputSettings.resolution.kind }
+			resolution: resolvedDimensions
+				? { ...resolvedDimensions, kind: outputSettings.resolution.kind }
 				: undefined,
 			videoCodec: video.videoCodec,
 			videoQuality: { ...outputSettings.videoQuality },
@@ -429,7 +496,7 @@ export type ResolvedOutputVideoProfile =
 			};
 			container: DocumentedOutputContainer;
 			kind: "resolved";
-			videoCodec: string;
+			videoCodec: string | null;
 	  }
 	| {
 			error: string;
@@ -444,11 +511,30 @@ export function resolveOutputVideoProfile({
 	const container = outputContainerForSetting(
 		outputSettings.container,
 		support,
+		asset,
 	);
 
 	if (!container) {
 		return {
-			error: undocumentedOutputContainerMessage(outputSettings.container),
+			error: undocumentedOutputContainerMessage(
+				outputSettings.container,
+				asset,
+			),
+			kind: "invalid",
+		};
+	}
+
+	if (isAudioOnlyOutputContainer(container)) {
+		return {
+			container,
+			kind: "resolved",
+			videoCodec: null,
+		};
+	}
+
+	if (isAudioOnlyAsset(asset)) {
+		return {
+			error: `Audio-only media cannot be exported to the ${container.label} video container. Select an audio-only container instead.`,
 			kind: "invalid",
 		};
 	}
@@ -490,18 +576,36 @@ export function resolveOutputVideoProfile({
 	};
 }
 
-function normalizeVideoCodec(codec: string | undefined): string | undefined {
+const PRORES_FOURCCS = new Set([
+	"ap4x",
+	"ap4h",
+	"apch",
+	"apcn",
+	"apcs",
+	"apco",
+]);
+const DTS_FOURCCS = new Set(["dtsc", "dtsh", "dtsl", "dtse"]);
+
+export function normalizeVideoCodec(
+	codec: string | undefined,
+): string | undefined {
 	if (!codec) {
 		return undefined;
 	}
 
 	const normalized = codec.trim().toLowerCase();
 
-	if (normalized === "h264" || normalized.startsWith("avc1")) {
+	if (
+		normalized === "h264" ||
+		normalized === "h.264" ||
+		normalized.startsWith("avc1") ||
+		normalized.startsWith("avc3")
+	) {
 		return "avc";
 	}
 	if (
 		normalized === "h265" ||
+		normalized === "h.265" ||
 		normalized.startsWith("hvc1") ||
 		normalized.startsWith("hev1")
 	) {
@@ -516,18 +620,55 @@ function normalizeVideoCodec(codec: string | undefined): string | undefined {
 	if (normalized.startsWith("av01")) {
 		return "av1";
 	}
+	if (PRORES_FOURCCS.has(normalized)) {
+		return "prores";
+	}
 
 	return normalized;
 }
 
-function normalizeAudioCodec(codec: string | undefined): string | undefined {
+export function normalizeAudioCodec(
+	codec: string | undefined,
+): string | undefined {
 	if (!codec) {
 		return undefined;
 	}
 
 	const normalized = codec.trim().toLowerCase();
+	if (
+		normalized === "mp3" ||
+		normalized === "mp4a.69" ||
+		normalized === "mp4a.6b"
+	) {
+		return "mp3";
+	}
 	if (normalized === "aac" || normalized.startsWith("mp4a")) {
 		return "aac";
+	}
+	if (normalized === "ac-3" || normalized === "ac3") {
+		return "ac3";
+	}
+	if (
+		normalized === "ec-3" ||
+		normalized === "e-ac-3" ||
+		normalized === "eac3"
+	) {
+		return "eac3";
+	}
+	if (normalized === "dts" || DTS_FOURCCS.has(normalized)) {
+		return "dts";
+	}
+	if (normalized === "mlpa" || normalized === "truehd") {
+		return "truehd";
+	}
+	if (normalized === "pcm_s16le" || normalized === "pcm-s16") {
+		return "pcm-s16";
+	}
+	if (normalized === "pcm_s24le" || normalized === "pcm-s24") {
+		return "pcm-s24";
+	}
+	if (normalized === "pcm_f32le" || normalized === "pcm-f32") {
+		return "pcm-f32";
 	}
 
 	return normalized;
@@ -627,8 +768,63 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function formatOutputVideoCodec(codec: string): string {
-	if (codec === "avc") return "H.264";
-	if (codec === "hevc") return "H.265";
-	return codec.toUpperCase();
+export function formatOutputCodec(codec: string | null | undefined): string {
+	if (codec === null) {
+		return "Audio only";
+	}
+	if (!codec) {
+		return "Unknown source codec";
+	}
+
+	const normalized = codec.trim().toLowerCase();
+	switch (normalized) {
+		case "avc":
+		case "h264":
+		case "h.264":
+			return "H.264";
+		case "hevc":
+		case "h265":
+		case "h.265":
+			return "H.265";
+		case "prores":
+			return "ProRes";
+		case "opus":
+			return "Opus";
+		case "vorbis":
+			return "Vorbis";
+		case "ac3":
+		case "ac-3":
+			return "AC-3";
+		case "eac3":
+		case "ec-3":
+			return "E-AC-3";
+		case "truehd":
+		case "mlpa":
+			return "TrueHD";
+		case "ulaw":
+			return "μ-law";
+		case "alaw":
+			return "A-law";
+		case "pcm-u8":
+			return "PCM 8-bit";
+		case "pcm-s16":
+			return "PCM 16-bit";
+		case "pcm-s24":
+			return "PCM 24-bit";
+		case "pcm-s32":
+			return "PCM 32-bit";
+		case "pcm-f32":
+			return "PCM 32-bit float";
+		default:
+			return normalized.toUpperCase();
+	}
+}
+
+export function formatOutputVideoCodec(
+	codec: string | null | undefined,
+): string {
+	if (codec === null) {
+		return "No video";
+	}
+	return formatOutputCodec(codec);
 }

@@ -103,7 +103,15 @@ export function useReleasePointerFocus(enabled = true) {
 
 		let pointerActive = false;
 		let pointerSelect: HTMLSelectElement | null = null;
+		let pointerBlurTimer: ReturnType<typeof setTimeout> | null = null;
 		let selectBlurTimer: ReturnType<typeof setTimeout> | null = null;
+
+		const clearPointerBlurTimer = () => {
+			if (pointerBlurTimer !== null) {
+				clearTimeout(pointerBlurTimer);
+				pointerBlurTimer = null;
+			}
+		};
 
 		const clearSelectBlurTimer = () => {
 			if (selectBlurTimer !== null) {
@@ -113,6 +121,7 @@ export function useReleasePointerFocus(enabled = true) {
 		};
 
 		const handlePointerDown = (event: PointerEvent) => {
+			clearPointerBlurTimer();
 			pointerActive = true;
 			const target = event.target instanceof Element ? event.target : null;
 			const select = target?.closest("select");
@@ -124,12 +133,17 @@ export function useReleasePointerFocus(enabled = true) {
 				return;
 			}
 			pointerActive = false;
-			queueMicrotask(() => {
+			clearPointerBlurTimer();
+			// Defer to the next macrotask so mouseup and click dispatch complete
+			// before blurring (preventing onBlur-dismissed controls from unmounting
+			// before their click handler runs).
+			pointerBlurTimer = setTimeout(() => {
+				pointerBlurTimer = null;
 				const active = document.activeElement;
 				if (active instanceof HTMLElement && shouldBlurAfterPointer(active)) {
 					active.blur();
 				}
-			});
+			}, 0);
 		};
 
 		const handleChange = (event: Event) => {
@@ -154,6 +168,7 @@ export function useReleasePointerFocus(enabled = true) {
 		};
 
 		const handleKeyDown = () => {
+			clearPointerBlurTimer();
 			pointerSelect = null;
 		};
 
@@ -164,6 +179,7 @@ export function useReleasePointerFocus(enabled = true) {
 		window.addEventListener("keydown", handleKeyDown, true);
 
 		return () => {
+			clearPointerBlurTimer();
 			clearSelectBlurTimer();
 			window.removeEventListener("pointerdown", handlePointerDown, true);
 			window.removeEventListener("pointerup", handlePointerEnd, true);

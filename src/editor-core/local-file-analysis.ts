@@ -123,19 +123,11 @@ function validateInspection(
 
 	if (
 		inspection.videoTracks.length === 0 &&
-		inspection.audioTracks.length > 0
+		inspection.audioTracks.length === 0
 	) {
 		return {
-			message: "Audio-only files are not supported in this first editor slice.",
-			technicalDetails:
-				"Analysis found audio tracks but no video track. The first slice is video-focused.",
-		};
-	}
-
-	if (inspection.videoTracks.length === 0) {
-		return {
-			message: "This file does not contain a supported video track.",
-			technicalDetails: "Analysis did not find any video tracks.",
+			message: "This file does not contain a supported video or audio track.",
+			technicalDetails: "Analysis did not find any video or audio tracks.",
 		};
 	}
 

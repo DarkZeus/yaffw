@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from "react";
-import type { ReadyMediaAsset } from "@/editor-core/model";
+import type { MediaTimeUs } from "@/editor-core/model";
 import {
 	cancelBrowserFrame,
 	requestBrowserFrame,
@@ -21,8 +21,10 @@ import { VIDEO_STRIP_THUMBNAIL_HEIGHT_PX } from "./selection-video-strip-loader"
 
 type ThumbnailRequestOptions = {
 	activeMediaAssetCleanupScope?: ActiveMediaAssetCleanupScope;
-	asset: ReadyMediaAsset;
-	source: Blob;
+	assetDurationUs: MediaTimeUs;
+	hasVideo: boolean;
+	source: Blob | undefined;
+	exactWindow?: boolean;
 	thumbnailWindow: VideoStripThumbnailWindow | null;
 	videoStripThumbnailLoader: VideoStripThumbnailLoader;
 };
@@ -30,7 +32,7 @@ type ThumbnailRequestOptions = {
 function createRequest(options: ThumbnailRequestOptions) {
 	const window = options.thumbnailWindow;
 	const initialState: VideoStripThumbnailState =
-		options.asset.tracks.video.length === 0
+		!options.hasVideo || !options.source
 			? {
 					status: "unavailable",
 					reason: "The active media asset has no video track.",
@@ -56,7 +58,9 @@ export function useVideoStripThumbnails(
 	} | null>(null);
 
 	if (
-		request.asset !== options.asset ||
+		request.assetDurationUs !== options.assetDurationUs ||
+		request.hasVideo !== options.hasVideo ||
+		request.exactWindow !== options.exactWindow ||
 		request.source !== options.source ||
 		request.videoStripThumbnailLoader !== options.videoStripThumbnailLoader ||
 		request.activeMediaAssetCleanupScope !==
@@ -64,6 +68,7 @@ export function useVideoStripThumbnails(
 		shouldReplaceVideoStripThumbnailRequestWindow(
 			request.thumbnailWindow,
 			options.thumbnailWindow,
+			options.exactWindow,
 		)
 	) {
 		// Use render state so an interrupted render cannot replace the committed request.
@@ -73,7 +78,7 @@ export function useVideoStripThumbnails(
 	useEffect(() => {
 		const scope = options.activeMediaAssetCleanupScope;
 		const source = options.source;
-		if (!scope) return;
+		if (!scope || !source) return;
 		const registration = scope.registerCleanup(() => {
 			releaseVideoStripSource(source);
 		});
@@ -82,7 +87,9 @@ export function useVideoStripThumbnails(
 
 	useLayoutEffect(() => {
 		const window = request.thumbnailWindow;
+		const source = request.source;
 		if (
+			!source ||
 			!window?.timestampsUs.length ||
 			request.initialState.status !== "loading"
 		)
@@ -218,19 +225,19 @@ export function useVideoStripThumbnails(
 			request.activeMediaAssetCleanupScope?.registerCleanup(retire);
 		// A new layout measurement can replace this request before decoding starts.
 		queueMicrotask(() => {
-			void load(window);
+			void load(window, source);
 		});
 
-		async function load(window: VideoStripThumbnailWindow) {
+		async function load(window: VideoStripThumbnailWindow, source: Blob) {
 			if (status !== "loading") return;
 			try {
 				const result = await request.videoStripThumbnailLoader({
-					assetDurationUs: request.asset.durationUs,
+					assetDurationUs: request.assetDurationUs,
 					devicePixelRatio: globalThis.devicePixelRatio || 1,
 					onFrame,
 					onFrames,
 					signal: controller.signal,
-					source: request.source,
+					source,
 					thumbnailHeightPx: VIDEO_STRIP_THUMBNAIL_HEIGHT_PX,
 					timestampsUs: window.timestampsUs,
 				});
@@ -278,6 +285,7 @@ function createThumbnailImage(frame: VideoStripThumbnailFrame) {
 function shouldReplaceVideoStripThumbnailRequestWindow(
 	currentWindow: VideoStripThumbnailWindow | null,
 	nextWindow: VideoStripThumbnailWindow | null,
+	exactWindow = false,
 ) {
 	if (currentWindow === nextWindow) {
 		return false;
@@ -291,7 +299,10 @@ function shouldReplaceVideoStripThumbnailRequestWindow(
 		return false;
 	}
 
-	if (currentWindow.assetDurationUs !== nextWindow.assetDurationUs) {
+	if (
+		exactWindow ||
+		currentWindow.assetDurationUs !== nextWindow.assetDurationUs
+	) {
 		return true;
 	}
 

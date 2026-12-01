@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ReadyMediaAsset } from "@/editor-core/model";
+import { type ReadyMediaAsset, isAudioOnlyAsset } from "@/editor-core/model";
 import type { PreviewAudioResourcesState } from "../../audio/engine/use-preview-audio-resources";
 import { resolvePreviewClockMode } from "../transport/preview-clock-mode";
 
@@ -37,6 +37,20 @@ const videoOnlyAsset: ReadyMediaAsset = {
 	tracks: {
 		...assetWithAudio.tracks,
 		audio: [],
+	},
+};
+
+const audioOnlyAsset: ReadyMediaAsset = {
+	...assetWithAudio,
+	label: "voice.wav",
+	provenance: {
+		fileName: "voice.wav",
+		mimeType: "audio/wav",
+		sizeBytes: 1_024,
+	},
+	tracks: {
+		audio: assetWithAudio.tracks.audio,
+		video: [],
 	},
 };
 
@@ -151,5 +165,48 @@ describe("resolvePreviewClockMode", () => {
 		},
 	])("returns audio-master-pending when $label", ({ input }) => {
 		expect(resolvePreviewClockMode(input)).toBe("audio-master-pending");
+	});
+
+	it("identifies audio-only assets and never falls back to native-video", () => {
+		expect(isAudioOnlyAsset(audioOnlyAsset)).toBe(true);
+		expect(isAudioOnlyAsset(assetWithAudio)).toBe(false);
+		expect(isAudioOnlyAsset(videoOnlyAsset)).toBe(false);
+
+		expect(
+			resolvePreviewClockMode({
+				asset: audioOnlyAsset,
+				audioMonitoringEstablished: true,
+				audioPreviewTransportSupported: true,
+				previewAudioResources: readyResources,
+			}),
+		).toBe("audio-master");
+
+		expect(
+			resolvePreviewClockMode({
+				asset: audioOnlyAsset,
+				audioMonitoringEstablished: false,
+				audioPreviewTransportSupported: true,
+				previewAudioResources: readyResources,
+			}),
+		).toBe("audio-master-pending");
+
+		expect(
+			resolvePreviewClockMode({
+				asset: audioOnlyAsset,
+				audioMonitoringEstablished: false,
+				audioMonitoringFailed: true,
+				audioPreviewTransportSupported: true,
+				previewAudioResources: readyResources,
+			}),
+		).toBe("audio-master");
+
+		expect(
+			resolvePreviewClockMode({
+				asset: audioOnlyAsset,
+				audioMonitoringEstablished: false,
+				audioPreviewTransportSupported: true,
+				previewAudioResources: { status: "failed" },
+			}),
+		).toBe("audio-master");
 	});
 });

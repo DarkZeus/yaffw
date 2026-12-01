@@ -1,4 +1,4 @@
-import type { ReadyMediaAsset } from "@/editor-core/model";
+import { type ReadyMediaAsset, isAudioOnlyAsset } from "@/editor-core/model";
 import type { PreviewAudioResourcesState } from "../../audio/engine/use-preview-audio-resources";
 
 export type PreviewClockMode =
@@ -19,16 +19,18 @@ export function resolvePreviewClockMode({
 	previewAudioResources: PreviewAudioResourcesState;
 	audioPreviewTransportSupported: boolean;
 }): PreviewClockMode {
-	if (asset.tracks.audio.length === 0 || !audioPreviewTransportSupported) {
+	const audioOnly = isAudioOnlyAsset(asset);
+
+	if (asset.tracks.audio.length === 0) {
 		return "native-video";
 	}
 
-	if (previewAudioResources.status === "failed") {
-		return "native-video";
-	}
-
-	if (audioMonitoringFailed) {
-		return "native-video";
+	if (
+		!audioPreviewTransportSupported ||
+		previewAudioResources.status === "failed" ||
+		audioMonitoringFailed
+	) {
+		return audioOnly ? "audio-master" : "native-video";
 	}
 
 	if (

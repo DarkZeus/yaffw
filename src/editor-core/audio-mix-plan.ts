@@ -61,7 +61,7 @@ export function audioMixPlanTrackOutputChannelCount({
 		resolvedChannelMode === "duplicate-left-to-stereo" ||
 		resolvedChannelMode === "duplicate-right-to-stereo"
 	) {
-		return Math.max(2, inputChannelCount);
+		return 2;
 	}
 
 	if (resolvedChannelMode === "preserve") {

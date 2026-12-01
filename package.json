@@ -24,6 +24,7 @@
 	},
 	"dependencies": {
 		"@base-ui/react": "^1.9.0",
+		"@mediabunny/mp3-encoder": "^1.66.4",
 		"@tanstack/react-router": "^1.170.18",
 		"@videojs/react": "10.2.0",
 		"class-variance-authority": "^0.7.1",

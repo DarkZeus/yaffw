@@ -88,16 +88,26 @@ describe("Cut workbench inline editable inputs", () => {
 
 		expect(onVolumeChange).toHaveBeenCalledWith("audio-1", 42);
 
-		// Out-of-range values clamp cleanly via normalizeAudioTrackVolumePercent.
+		// Boost values up to 200% are preserved, and out-of-range values clamp cleanly via normalizeAudioTrackVolumePercent.
+		fireEvent.click(
+			screen.getByRole("button", { name: "Main Audio track volume value" }),
+		);
+		const boostedInput = screen.getByRole("textbox", {
+			name: "Main Audio track volume value",
+		});
+		fireEvent.change(boostedInput, { target: { value: "150" } });
+		fireEvent.keyDown(boostedInput, { key: "Enter" });
+		expect(onVolumeChange).toHaveBeenLastCalledWith("audio-1", 150);
+
 		fireEvent.click(
 			screen.getByRole("button", { name: "Main Audio track volume value" }),
 		);
 		const clampedInput = screen.getByRole("textbox", {
 			name: "Main Audio track volume value",
 		});
-		fireEvent.change(clampedInput, { target: { value: "150" } });
+		fireEvent.change(clampedInput, { target: { value: "250" } });
 		fireEvent.keyDown(clampedInput, { key: "Enter" });
-		expect(onVolumeChange).toHaveBeenLastCalledWith("audio-1", 100);
+		expect(onVolumeChange).toHaveBeenLastCalledWith("audio-1", 200);
 	});
 
 	it("edits and scrubs Playhead timecode in PreviewViewerRegion header and PreviewVideoSkin", () => {

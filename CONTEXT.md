@@ -2,6 +2,12 @@
 
 YAFFW is a local-first media editor for personal video editing workflows. Its core domain is preparing media assets for preview, selection, and export; local-file import is the current input path. Future acquisition from external URLs must use import adapters outside the editor core.
 
+## Workspaces
+
+**Cut** is the default single-asset editing session for one video or audio-only **Media asset**. In the glossary and relationships below, the existing editor workbench, selection, audio mix and export job describe Cut.
+
+**Audio workspace** is a session-local multitrack audio editing workspace (shown as the `Audio` tab beside `Cut`, protected by **Unload protection**). It imports one or more audio or video files (extracting audio streams onto ordered audio tracks) and supports **Insert Cut selection**. Its timeline uses integer-microsecond **Audio clips**, per-track dB level (`−60..+10 dB`) and stereo pan (`L100–C–R100`), per-clip dB gain (`−36..+12 dB`), head/tail fades, **Audio crossfades** (Equal power, Linear, Dip to silence), live preview meters, and **Export mix** across Mediabunny audio formats with optional two-pass BS.1770 **Loudness normalization** and preview-before-download delivery. See [ADR 0028](docs/adr/0028-audio-workspace-and-audio-only-export.md).
+
 ## Language
 
 **YAFFW**:
@@ -108,9 +114,25 @@ _Avoid_: timeline panel, export controls, audio mix panel
 The workbench panel that visually renders the active media asset for preview.
 _Avoid_: source monitor, program monitor, canvas
 
-**Audio**:
-The workbench panel identity for preview level meters and audio mix decisions for the active media asset.
+**Audio** (Cut workbench panel):
+The Cut workbench panel identity for preview level meters and audio mix decisions for the active media asset. Distinct from the **Audio workspace**.
 _Avoid_: audio mixer, preview meters panel
+
+**Audio workspace**:
+The multitrack audio editing workspace tab (`Cut | Audio`) for cutting, arranging, mixing, crossfading, and exporting one or more audio sources.
+_Avoid_: bounce room, Fairlight tab, Cut Audio panel
+
+**Audio clip**:
+A placed range of a source audio stream on an **Audio workspace** track, represented in integer microseconds with optional gain, head/tail fades, and seam crossfade.
+_Avoid_: audio region, track segment
+
+**Audio crossfade**:
+A transition across the seam between two adjacent same-track **Audio clips** using Equal power (`+3 dB`), Linear (`0 dB`), or Dip to silence curves.
+_Avoid_: audio dissolve, bounce fade
+
+**Loudness normalization**:
+Optional two-pass BS.1770 integrated loudness measurement (`LUFS`) and ceiling-clamped linear gain adjustment during **Audio workspace** **Export mix** (`Off`, `Peak only −1 dBFS`, `Podcast −16 LUFS`, `Streaming −14 LUFS`, `Broadcast −23 LUFS`).
+_Avoid_: auto-mastering, hidden limiter
 
 **Playback speed**:
 A preview setting that changes playback rate without changing exported media.
@@ -165,7 +187,7 @@ The single generated audio track produced by combining included source audio tra
 _Avoid_: downmix when meaning track merge, per-track output audio
 
 **Track volume**:
-An audio mix decision describing how loud one audio track should be in the generated mix, shown as a percentage where 100% preserves the source level and 0% silences the track.
+An audio mix decision in Cut describing how loud one audio track should be in the generated mix, shown as a percentage from `0%` to `200%` where `0%` silences the track, `0–100%` follows a quadratic taper to unity, and `100–200%` applies linear boost up to `+6 dB`.
 _Avoid_: preview volume, gain
 
 **Preview audio monitoring**:
@@ -254,7 +276,7 @@ _Avoid_: first-slice requirement, automatic fallback
 
 ## Relationships
 
-- YAFFW edits one active **Media asset** at a time.
+- Cut edits one active **Media asset** at a time.
 - The deployed editor is browser-only; the unused legacy upload/file-serving server is removed. The standalone NLE prototype remains an isolated exploration, not the product editing model.
 - Standalone bulk download, URL-acquisition UI and its server endpoints are removed. The editor has no app navigation sidebar; future URL import must produce **Media asset drafts** through an **Import adapter**.
 - Editor-next may use an **Editor workbench** UI inspired by professional media editors, but the product model remains a **Single-asset editing session**, not a multi-asset project or composition.
@@ -314,10 +336,10 @@ _Avoid_: first-slice requirement, automatic fallback
 - Editor-next requires a **Supported runtime**; if WebCodecs is unavailable, the app should block access to the editor workflow with a clear unsupported-runtime message.
 - Editor-next is Chromium-first; other browsers are supported only when they provide the needed standards-based media API surface.
 - Runtime entry checks verify basic browser media API support; asset-specific **Export capability** is computed after a media asset is analyzed.
-- In the first slice, a **Ready media asset** must be readable by the import adapter, have known positive duration, and contain at least one video **Media track**; preview decoding, waveform extraction, video-strip extraction, and export runner success are downstream outcomes, not readiness gates.
-- If a media asset cannot become ready because it is unreadable, audio-only, or has no video **Media track**, the UI shows a plain failure message with technical details available on demand.
+- In Cut, a **Ready media asset** must be readable by the import adapter, have known positive duration, and contain at least one video or audio **Media track**; preview decoding, waveform extraction, video-strip extraction, and export runner success are downstream outcomes, not readiness gates.
+- If a media asset cannot become ready because it is unreadable or has neither a video nor an audio **Media track**, the UI shows a plain failure message with technical details available on demand.
 - A **Ready media asset** should not be blocked from export by codec/container preflight guesses; if the export runner fails, the failure is reported as an **Export job** result with technical details.
-- The first slice targets video media with optional audio tracks; video-only media is supported, while audio-only media is deferred and should fail with a clear unsupported-file message.
+- Cut supports video media (with or without audio) as well as single audio-only files. Audio-only Cut sessions render an Audio Preview Stage in the **Preview viewer panel** (title, audio specs, live timecode, and live Master peak meter), use **Preview audio engine** as the sole preview transport authority, and default to **M4A (AAC)** export. Both audio-only and video Cut sessions can select any documented Mediabunny audio-only container (`m4a`, `wav`, `mp3`, `flac`, `ogg`, `adts`) in **Output settings** to export standalone audio; MP3 encoding lazily registers `@mediabunny/mp3-encoder` when the runtime lacks native WebCodecs MP3 encoding. Subtitle workflows remain deferred.
 - **Asset analysis** records such as metadata, frame rate, track inventory, waveform data, and export capability belong around a **Media asset**; none of them replace it as the editor's central concept.
 - A **Single-asset editing session** owns the active **Media asset** and the **Editing decisions** for that asset.
 - A **Single-asset editing session** owns **Audio mix decisions** because they affect generated media.
@@ -557,5 +579,6 @@ _Avoid_: first-slice requirement, automatic fallback
 - "slot" was used to mean a valid panel landing place. Resolved: use **Dock target** for user-facing layout mechanics.
 - "media asset inspector" was used informally for the current **Media asset** context panel. Resolved: keep **Media asset** context language unless the product deliberately renames that panel.
 - "quality choices modal" came from the legacy FFmpeg-oriented UI. Resolved: use **Output settings modal** for the v1 browser-local settings UI, while **Export review** remains the pre-export summary.
+- "bounce" / "Bounce mix" appeared in the audio prototype. Resolved: standardize on **Export** / **Export mix** across Cut and **Audio workspace**.
 
 - **Output settings** may explicitly select **No audio**. Export omits every audio track and skips audio processing while preserving session audio mix decisions and audio quality for later use. This choice is saved in Export presets and does not mute preview.

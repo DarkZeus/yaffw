@@ -271,6 +271,36 @@ describe("bounded production Preview audio engine", () => {
 		);
 	});
 
+	it("applies 100-200% track volume linear boost in preview without clamping at 1.0", async () => {
+		const { engine, context, provider } = await setup();
+		const { trackGains } = findGraphGains(context);
+		const track = trackGains[0].gain;
+		const audioMix = createDefaultAudioMix(readyAssetWithAudio);
+		const resources = provider.trackIds.map(createResource);
+
+		audioMix.tracks["audio-1"].volumePercent = 150;
+		applyPreviewAudioEngineMix({
+			audioMix,
+			muted: false,
+			previewAudioEngine: engine,
+			resources,
+			soloedAudioTrackId: null,
+			volume: 1,
+		});
+		expect(track.value).toBeCloseTo(1.5, 5);
+
+		audioMix.tracks["audio-1"].volumePercent = 200;
+		applyPreviewAudioEngineMix({
+			audioMix,
+			muted: false,
+			previewAudioEngine: engine,
+			resources,
+			soloedAudioTrackId: null,
+			volume: 1,
+		});
+		expect(track.value).toBeCloseTo(2, 5);
+	});
+
 	it("settles gain ramps across pause, seek, speed, and routing changes, and silences on destroy", async () => {
 		const { engine, context } = await setup();
 		const { outputGain, trackGains } = findGraphGains(context);
@@ -623,8 +653,14 @@ describe("bounded production Preview audio engine", () => {
 		const [leftSource, rightSource] = context.createdSources;
 		const leftRoute = leftSource.connect.mock.calls[0][0];
 		const rightRoute = rightSource.connect.mock.calls[0][0];
-		expect(leftRoute.connect).toHaveBeenCalledWith(trackGains[0], 0, 0);
-		expect(rightRoute.connect).toHaveBeenCalledWith(trackGains[0], 1, 0);
+		const leftCompGain = leftRoute.connect.mock.calls[0][0];
+		const rightCompGain = rightRoute.connect.mock.calls[0][0];
+		expect(leftRoute.connect).toHaveBeenCalledWith(leftCompGain, 0, 0);
+		expect(rightRoute.connect).toHaveBeenCalledWith(rightCompGain, 1, 0);
+		expect(leftCompGain.gain.value).toBeCloseTo(Math.SQRT1_2, 5);
+		expect(rightCompGain.gain.value).toBeCloseTo(Math.SQRT1_2, 5);
+		expect(leftCompGain.connect).toHaveBeenCalledWith(trackGains[0]);
+		expect(rightCompGain.connect).toHaveBeenCalledWith(trackGains[0]);
 		expect(leftRoute).not.toBe(rightRoute);
 
 		const sourcesBeforePreserve = context.createdSources.length;

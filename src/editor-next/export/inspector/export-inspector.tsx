@@ -8,26 +8,25 @@ import {
 	type ExportCapabilityReview,
 	planDefaultExportCapability,
 } from "@/editor-core/export-capability";
-import type {
-	AudioMix,
-	ExportProgress,
-	GeneratedMedia,
-	OutputSettings,
-	ReadyMediaAsset,
-	ResolvedOutputPlan,
-	Selection,
-} from "@/editor-core/model";
-import { formatOutputVideoCodec } from "@/editor-core/output-settings";
 import {
-	type ResolvedOutputAudioProfile,
-	type ResolvedOutputResolution,
+	type AudioMix,
+	type ExportProgress,
+	type GeneratedMedia,
+	type OutputSettings,
+	type ReadyMediaAsset,
+	type ResolvedOutputPlan,
+	type Selection,
+	isAudioOnlyOutputPlan,
+} from "@/editor-core/model";
+import {
+	type ResolvedOutputPlanResult,
+	formatOutputCodec,
 	formatOutputQualitySetting,
-	resolveOutputAudioProfile,
 	resolveOutputPlan,
-	resolveOutputResolution,
 } from "@/editor-core/output-settings";
 import type { RuntimeSupport } from "@/editor-core/runtime-capabilities";
 import type { ExportJob, ExportSessionState } from "@/editor-core/session";
+import { isAudioQualityApplicableForCodec } from "../adapters/mediabunny-output-quality";
 import { MEDIABUNNY_OUTPUT_SUPPORT } from "../adapters/mediabunny-output-support";
 import { OutputSettingsPanel } from "./output-settings-panel";
 
@@ -56,28 +55,31 @@ export function ExportInspectorPanel({
 	runtime,
 	selection,
 }: ExportInspectorPanelProps) {
-	const review = planDefaultExportCapability({
-		asset,
-		output: resolveOutputPlan({
-			asset,
-			audioMix,
-			outputSettings,
-			support: MEDIABUNNY_OUTPUT_SUPPORT,
-		}),
-		outputSettings,
-		runtime,
-		selection,
-	});
-	const outputAudio = resolveOutputAudioProfile({
+	const outputPlan = resolveOutputPlan({
 		asset,
 		audioMix,
 		outputSettings,
 		support: MEDIABUNNY_OUTPUT_SUPPORT,
 	});
-	const outputResolution = resolveOutputResolution({
+	const review = planDefaultExportCapability({
 		asset,
-		setting: outputSettings.resolution,
+		output: outputPlan,
+		outputSettings,
+		runtime,
+		selection,
 	});
+
+	const resolvedAudioCodec =
+		outputPlan.kind === "resolved" ? outputPlan.plan.audioCodec : undefined;
+	const audioQualitySummary =
+		outputSettings.audioCodec.kind === "no-audio"
+			? "No audio"
+			: resolvedAudioCodec &&
+				  !isAudioQualityApplicableForCodec(resolvedAudioCodec)
+				? resolvedAudioCodec.startsWith("pcm-")
+					? "Uncompressed PCM"
+					: "Lossless"
+				: formatOutputQualitySetting(outputSettings.audioQuality);
 
 	return (
 		<section
@@ -94,14 +96,10 @@ export function ExportInspectorPanel({
 							decision.channelMode === "auto-one-sided-stereo"
 						);
 					})}
-					outputResolution={outputResolution}
+					outputPlan={outputPlan}
 					review={review}
 					videoQuality={formatOutputQualitySetting(outputSettings.videoQuality)}
-					audioQuality={
-						outputSettings.audioCodec.kind === "no-audio"
-							? "No audio"
-							: formatOutputQualitySetting(outputSettings.audioQuality)
-					}
+					audioQuality={audioQualitySummary}
 				/>
 				<OutputSettingsPanel
 					asset={asset}
@@ -124,11 +122,14 @@ export function ExportInspectorPanel({
 					<div className="mt-3 space-y-4">
 						<InspectorLine
 							label="Audio mix"
-							value={formatGeneratedAudioMix(outputAudio)}
+							value={formatGeneratedAudioMix(outputPlan)}
 						/>
 						{review.supported ? (
 							<InspectorLine label="Method" value={review.method.label} />
 						) : null}
+						<p className="text-xs leading-5 text-muted-foreground">
+							{review.reason}
+						</p>
 						<RuntimeChecksSection
 							profileSupported={review.supported}
 							runtime={runtime}
@@ -143,16 +144,19 @@ export function ExportInspectorPanel({
 function ExportReviewSection({
 	audioQuality,
 	hasAutomaticChannelMode,
-	outputResolution,
+	outputPlan,
 	review,
 	videoQuality,
 }: {
 	audioQuality: string;
 	hasAutomaticChannelMode: boolean;
-	outputResolution: ResolvedOutputResolution;
+	outputPlan: ResolvedOutputPlanResult;
 	review: ExportCapabilityReview;
 	videoQuality: string;
 }) {
+	const audioOnlyOutput =
+		outputPlan.kind === "resolved" && isAudioOnlyOutputPlan(outputPlan.plan);
+
 	return (
 		<section aria-label="Export review" className="min-w-0 overflow-visible">
 			<div className="mb-4 flex items-start justify-between gap-3">
@@ -173,11 +177,15 @@ function ExportReviewSection({
 				{review.plannedOutput?.label ?? "Invalid Output settings"}
 			</p>
 			<div className="space-y-3">
-				<InspectorLine
-					label="Resolution"
-					value={formatOutputResolution(outputResolution)}
-				/>
-				<InspectorLine label="Video quality" value={videoQuality} />
+				{audioOnlyOutput ? null : (
+					<>
+						<InspectorLine
+							label="Resolution"
+							value={formatOutputResolution(outputPlan)}
+						/>
+						<InspectorLine label="Video quality" value={videoQuality} />
+					</>
+				)}
 				<InspectorLine label="Audio quality" value={audioQuality} />
 				{review.supported ? (
 					<InspectorLine label="Range" value={review.precision.label} />
@@ -206,13 +214,6 @@ function RuntimeChecksSection({
 	profileSupported: boolean;
 	runtime: RuntimeSupport;
 }) {
-	const browserApisReady =
-		runtime.capabilities.videoDecoder &&
-		runtime.capabilities.videoEncoder &&
-		runtime.capabilities.mediaSource &&
-		runtime.capabilities.objectUrl &&
-		runtime.capabilities.fileApi;
-
 	return (
 		<section aria-label="Export requirements" className="min-w-0">
 			<div className="mb-3 text-xs font-medium text-foreground">
@@ -227,8 +228,8 @@ function RuntimeChecksSection({
 				</li>
 				<li className="flex min-w-0 items-center justify-between gap-3">
 					<span className="min-w-0">Browser APIs</span>
-					<CompactStatusBadge tone={browserApisReady ? "ready" : "blocked"}>
-						{browserApisReady ? "Ready" : "Missing"}
+					<CompactStatusBadge tone={runtime.supported ? "ready" : "blocked"}>
+						{runtime.supported ? "Ready" : "Missing"}
 					</CompactStatusBadge>
 				</li>
 			</ul>
@@ -236,7 +237,7 @@ function RuntimeChecksSection({
 	);
 }
 
-function ExportJobSection({
+export function ExportJobSection({
 	exportState,
 	onCancelExport,
 	onDownloadGeneratedMedia,
@@ -310,22 +311,23 @@ function ExportJobSection({
 }
 
 function RunningExportStatus({ job }: { job: ExportJob }) {
+	const percent = progressPercent(job.progress);
+	const statusLabel =
+		job.cancellation === "requested"
+			? "Cancelling export…"
+			: (job.progress.message ?? formatExportProgressPhase(job.progress.phase));
+
 	return (
 		<div className="grid min-w-0 gap-3">
 			<div className="flex min-w-0 items-center justify-between gap-3 text-sm">
-				<output className="font-medium">
-					{job.cancellation === "requested"
-						? "Cancelling export…"
-						: formatExportProgressPhase(job.progress.phase)}
-				</output>
-				<Badge className="max-w-32 truncate" variant="outline">
-					{job.id}
-				</Badge>
+				<output className="min-w-0 truncate font-medium">{statusLabel}</output>
+				{job.progress.completedRatio !== undefined ? (
+					<span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+						{percent}%
+					</span>
+				) : null}
 			</div>
-			<Progress
-				aria-label="Export progress"
-				value={progressPercent(job.progress)}
-			/>
+			<Progress aria-label="Export progress" value={percent} />
 		</div>
 	);
 }
@@ -362,7 +364,8 @@ function GeneratedMediaStatus({
 	const [failedResult, setFailedResult] = useState<GeneratedMedia | null>(null);
 	const { generatedMedia } = exportState;
 	const outputSummary = formatGeneratedMediaOutput(
-		exportState.generatedMedia.resolvedOutput,
+		generatedMedia.resolvedOutput,
+		generatedMedia.sizeBytes,
 	);
 
 	return (
@@ -402,16 +405,14 @@ function GeneratedMediaStatus({
 				aria-label="Generated media filename"
 				className="block max-w-full min-w-0 rounded-md bg-muted/45 px-2 py-1.5 text-xs leading-5 [overflow-wrap:anywhere] whitespace-normal text-muted-foreground tabular-nums"
 			>
-				{exportState.generatedMedia.fileName}
+				{generatedMedia.fileName}
 			</p>
-			{outputSummary ? (
-				<p
-					aria-label="Generated media output"
-					className="text-xs text-muted-foreground"
-				>
-					{outputSummary}
-				</p>
-			) : null}
+			<p
+				aria-label="Generated media output"
+				className="text-xs text-muted-foreground tabular-nums"
+			>
+				{outputSummary}
+			</p>
 		</div>
 	);
 }
@@ -481,35 +482,58 @@ function CompactStatusBadge({
 	);
 }
 
-function formatGeneratedAudioMix(profile: ResolvedOutputAudioProfile): string {
-	if (profile.kind === "invalid") {
+function formatGeneratedAudioMix(outputPlan: ResolvedOutputPlanResult): string {
+	if (outputPlan.kind === "invalid") {
 		return "Invalid Output settings";
 	}
 
-	if (!profile.audioCodec || profile.includedTrackCount === 0) {
+	const { audioCodec, includedAudioTrackCount } = outputPlan.plan;
+	if (!audioCodec || includedAudioTrackCount === 0) {
 		return "No audio track";
 	}
 
-	const sourceTrackLabel =
-		profile.includedTrackCount === 1 ? "track" : "tracks";
-	return `${profile.includedTrackCount} ${sourceTrackLabel} → 1 ${profile.audioCodec.toUpperCase()} mix`;
+	const sourceTrackLabel = includedAudioTrackCount === 1 ? "track" : "tracks";
+	return `${includedAudioTrackCount} ${sourceTrackLabel} → 1 ${formatOutputCodec(audioCodec)} mix`;
 }
 
-function formatOutputResolution(resolution: ResolvedOutputResolution): string {
-	if (resolution.kind === "invalid") {
+function formatOutputResolution(outputPlan: ResolvedOutputPlanResult): string {
+	if (outputPlan.kind === "invalid") {
 		return "Invalid Output settings";
 	}
 
-	return resolution.dimensions
-		? `${resolution.dimensions.width}x${resolution.dimensions.height}`
+	return outputPlan.plan.resolution
+		? `${outputPlan.plan.resolution.width}x${outputPlan.plan.resolution.height}`
 		: "Preserve source";
 }
 
-function formatGeneratedMediaOutput(output: ResolvedOutputPlan): string {
+function formatGeneratedMediaOutput(
+	output: ResolvedOutputPlan,
+	sizeBytes: number,
+): string {
+	const size = formatFileSize(sizeBytes);
+	if (isAudioOnlyOutputPlan(output)) {
+		return `${output.container.label}${output.audioCodec ? ` · ${formatOutputCodec(output.audioCodec)}` : ""}${size ? ` · ${size}` : ""}`;
+	}
 	const resolution = output.resolution
 		? ` · ${output.resolution.width}x${output.resolution.height}`
 		: "";
-	return `${output.container.label} · ${formatOutputVideoCodec(output.videoCodec)}${output.audioCodec ? ` · ${output.audioCodec.toUpperCase()}` : " · No audio"}${resolution}`;
+	return `${output.container.label} · ${formatOutputCodec(output.videoCodec)}${output.audioCodec ? ` · ${formatOutputCodec(output.audioCodec)}` : " · No audio"}${resolution}${size ? ` · ${size}` : ""}`;
+}
+
+function formatFileSize(sizeBytes: number): string {
+	if (!Number.isFinite(sizeBytes) || sizeBytes < 0) {
+		return "";
+	}
+	if (sizeBytes < 1_000) {
+		return `${sizeBytes} B`;
+	}
+	if (sizeBytes < 1_000_000) {
+		return `${(sizeBytes / 1_000).toFixed(1)} KB`;
+	}
+	if (sizeBytes < 1_000_000_000) {
+		return `${(sizeBytes / 1_000_000).toFixed(1)} MB`;
+	}
+	return `${(sizeBytes / 1_000_000_000).toFixed(2)} GB`;
 }
 
 function progressPercent(progress: ExportProgress): number {

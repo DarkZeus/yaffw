@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react";
+import { rememberDroppedFileHandle } from "@/lib/local-file-picker";
 
-const videoExtensions = [
+export const videoExtensions = [
 	".mp4",
 	".avi",
 	".mov",
@@ -9,7 +10,22 @@ const videoExtensions = [
 	".m4v",
 	".3gp",
 ];
+export const audioExtensions = [
+	".wav",
+	".mp3",
+	".m4a",
+	".aac",
+	".flac",
+	".ogg",
+	".opus",
+];
 export const localVideoFileAccept = ["video/*", ...videoExtensions].join(",");
+export const localMediaFileAccept = [
+	"video/*",
+	"audio/*",
+	...videoExtensions,
+	...audioExtensions,
+].join(",");
 
 export type LocalFileDropFeedback =
 	| "idle"
@@ -58,7 +74,11 @@ export function useLocalFileDrop(
 
 			event.preventDefault();
 			const file = transfer.files[0];
-			if (importEnabled && file && isSupportedVideoFile(file)) {
+			if (importEnabled && file && isSupportedMediaFile(file)) {
+				rememberDroppedFileHandle(
+					file,
+					Array.from(transfer.items).find((item) => item.kind === "file"),
+				);
 				importFile(file);
 			}
 		}
@@ -92,17 +112,18 @@ function readDragFeedback(
 	);
 	const type = firstFile?.type;
 	if (!type || type === "application/octet-stream") return "unverified";
-	return isVideoMimeType(type) ? "accepted" : "rejected";
+	return isSupportedMediaMimeType(type) ? "accepted" : "rejected";
 }
 
-function isSupportedVideoFile(file: File): boolean {
+export function isSupportedMediaFile(file: File): boolean {
 	const name = file.name.toLowerCase();
 	return (
-		isVideoMimeType(file.type) ||
-		videoExtensions.some((extension) => name.endsWith(extension))
+		isSupportedMediaMimeType(file.type) ||
+		videoExtensions.some((extension) => name.endsWith(extension)) ||
+		audioExtensions.some((extension) => name.endsWith(extension))
 	);
 }
 
-function isVideoMimeType(type: string): boolean {
-	return type.startsWith("video/");
+function isSupportedMediaMimeType(type: string): boolean {
+	return type.startsWith("video/") || type.startsWith("audio/");
 }

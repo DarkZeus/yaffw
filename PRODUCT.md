@@ -32,7 +32,8 @@ Browser-local processing is the primary mechanism. The current product imports l
 
 ## Capabilities and Constraints
 
-- The primary input is a local video file. Video-only media and video with optional audio tracks are supported; audio-only editing and subtitle workflows are deferred.
+- Cut accepts local video files (with or without audio) and single audio-only files, supporting preview, Selection, Track volume (`0–200%`), and video or standalone audio-only export (`m4a`, `wav`, `mp3`, `flac`, `ogg`, `adts`); subtitle workflows remain deferred.
+- The **Audio** workspace (`Cut | Audio`) provides a session-local multitrack audio timeline (protected by Unload protection) for importing one or more audio/video files or inserting the active Cut selection, editing clips, fades, and crossfades, mixing track dB level and stereo pan, and running **Export mix** with optional two-pass BS.1770 loudness normalization.
 - YAFFW previews the active media asset, supports playhead and frame-oriented navigation, and represents Selection as a half-open integer-microsecond media-time range.
 - Audio mix decisions can include or exclude source audio tracks and adjust Track volume. Preview-only monitoring state remains distinct from generated-output decisions.
 - Users can choose documented Output settings and browser-local Export presets, review the planned output, run a browser export, recover from failure or cancellation, and explicitly deliver Generated media.

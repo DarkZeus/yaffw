@@ -243,4 +243,30 @@ describe("useScrubPreview", () => {
 			rectSpy.mockRestore();
 		}
 	});
+
+	it("skips Mediabunny scrub provider and GPU initialization for audio-only assets", () => {
+		const audioOnlyAsset = {
+			tracks: {
+				audio: [{ channels: 2, codec: "aac", id: "audio-1", kind: "audio" }],
+				video: [],
+			},
+		} as unknown as ReadyMediaAsset;
+		const source = new Blob(["audio"]);
+		let latestPreview: ReturnType<typeof useScrubPreview> | null = null;
+
+		function Harness() {
+			const preview = useScrubPreview({ asset: audioOnlyAsset, source });
+			latestPreview = preview;
+			return <div data-testid="audio-host" />;
+		}
+
+		render(<Harness />);
+		expect(providerMockState.instances).toHaveLength(0);
+
+		act(() => {
+			latestPreview!.requestFrame(1_000_000, { priority: "interactive" });
+		});
+		expect(latestPreview!.visible).toBe(false);
+		expect(latestPreview!.hasTarget()).toBe(false);
+	});
 });

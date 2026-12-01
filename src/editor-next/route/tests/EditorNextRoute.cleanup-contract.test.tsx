@@ -237,7 +237,7 @@ describe("EditorNextRoute cleanup contract", () => {
 		fireEvent.click(closeFile);
 
 		await waitFor(() => {
-			expect(screen.getByText("Open a video")).toBeTruthy();
+			expect(screen.getByText("Open a media file")).toBeTruthy();
 		});
 
 		expect(URL.revokeObjectURL).toHaveBeenCalledWith(
@@ -391,9 +391,12 @@ describe("EditorNextRoute cleanup contract", () => {
 });
 
 const supportedRuntime = evaluateRuntimeSupport({
+	audioDecoder: true,
+	audioEncoder: true,
 	fileApi: true,
 	mediaSource: true,
 	objectUrl: true,
+	offlineAudioContext: true,
 	videoDecoder: true,
 	videoEncoder: true,
 });

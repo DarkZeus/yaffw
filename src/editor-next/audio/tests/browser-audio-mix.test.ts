@@ -38,18 +38,53 @@ vi.mock("mediabunny", () => {
 		async *packets() {
 			yield* this.track.packets;
 		}
+		async getFirstKeyPacket() {
+			return this.track.packets[0] ?? null;
+		}
+		async getKeyPacket(timestamp: number) {
+			let candidate: { timestamp: number; duration: number } | null = null;
+			for (const packet of this.track.packets) {
+				if (packet.timestamp <= timestamp) {
+					candidate = packet;
+				} else {
+					break;
+				}
+			}
+			return candidate;
+		}
+		async getNextPacket(packet: { timestamp: number; duration: number }) {
+			const index = this.track.packets.indexOf(packet);
+			return index >= 0 ? (this.track.packets[index + 1] ?? null) : null;
+		}
 	}
 
 	return {
 		ALL_FORMATS: [],
+		AdtsOutputFormat: class AdtsOutputFormat {},
+		AudioBufferSource: class AudioBufferSource {},
 		AudioSampleSink,
 		BlobSource: class BlobSource {},
+		BufferTarget: class BufferTarget {},
 		EncodedPacketSink,
+		FlacOutputFormat: class FlacOutputFormat {},
 		Input,
+		Mp3OutputFormat: class Mp3OutputFormat {},
+		Mp4OutputFormat: class Mp4OutputFormat {},
+		OggOutputFormat: class OggOutputFormat {},
+		Output: class Output {},
+		Quality: class Quality {},
+		WavOutputFormat: class WavOutputFormat {},
+		canEncodeAudio: vi.fn(async () => true),
 	};
 });
 
-import { renderBrowserAudioMix } from "../engine/browser-audio-mix";
+import type { ResolvedOutputPlan } from "@/editor-core/model";
+import {
+	canStreamCopySingleAudioTrack,
+	openBrowserAudioMixStream,
+	renderBrowserAudioMix,
+	resolveExportAudioSampleRate,
+} from "../engine/browser-audio-mix";
 
 beforeEach(() => {
 	mediabunnyMock.inputInstances = [];
@@ -87,7 +122,8 @@ describe("renderBrowserAudioMix", () => {
 			source: new Blob(["media"]),
 		});
 
-		expect(result?.length).toBe(44_100);
+		expect(result?.sampleRate).toBe(48_000);
+		expect(result?.length).toBe(48_000);
 		expect(result?.numberOfChannels).toBe(2);
 		expect(result?.getChannelData(0).every((sample) => sample === 0)).toBe(
 			true,
@@ -154,14 +190,15 @@ describe("renderBrowserAudioMix", () => {
 		firstTrackGate.resolve(2);
 		const result = await mixPromise;
 
-		// Summed peak is 1.6 on L[0], scaled down to -1 dBFS (10 ** (-1 / 20)).
+		// Summed peak is 1.6 on L[0], capped to -1 dBFS (10 ** (-1 / 20)) while subsequent quiet samples recover smoothly.
 		const peakGuardLinear = 10 ** (-1 / 20);
 		const expectedScale = peakGuardLinear / 1.6;
 		expect(result).toBe(FakeOfflineAudioContext.lastRendered);
 		expect(result?.sampleRate).toBe(10);
 		expect(result?.getChannelData(0)[0]).toBeCloseTo(peakGuardLinear, 5);
-		expect(result?.getChannelData(0)[1]).toBeCloseTo(0.4 * expectedScale, 5);
 		expect(result?.getChannelData(1)[0]).toBeCloseTo(0.8 * expectedScale, 5);
+		expect(result?.getChannelData(0)[1]).toBeGreaterThan(0.4 * expectedScale);
+		expect(result?.getChannelData(0)[1]).toBeLessThanOrEqual(0.4 + 1e-6);
 	});
 
 	it.each<{
@@ -293,6 +330,36 @@ describe("renderBrowserAudioMix", () => {
 		expect(result?.getChannelData(1)[0]).toBeCloseTo(0.2, 5);
 	});
 
+	it("applies 100-200% linear boost scaling matching editor-core audio-mix", async () => {
+		mediabunnyMock.tracks = [
+			createAudioTrack("audio-0", {
+				channels: [
+					[0.3, 0.2],
+					[0.3, 0.2],
+				],
+				sampleRate: 10,
+			}),
+		];
+
+		const boosted150 = await renderBrowserAudioMix({
+			audioMix: createAudioMixForTracks(["audio-0"], { volumePercent: 150 }),
+			selection: { startUs: 0, endUs: 200_000 },
+			signal: new AbortController().signal,
+			source: new Blob(["media"]),
+		});
+		expect(boosted150?.getChannelData(0)[0]).toBeCloseTo(0.45, 5);
+		expect(boosted150?.getChannelData(0)[1]).toBeCloseTo(0.3, 5);
+
+		const boosted200 = await renderBrowserAudioMix({
+			audioMix: createAudioMixForTracks(["audio-0"], { volumePercent: 200 }),
+			selection: { startUs: 0, endUs: 200_000 },
+			signal: new AbortController().signal,
+			source: new Blob(["media"]),
+		});
+		expect(boosted200?.getChannelData(0)[0]).toBeCloseTo(0.6, 5);
+		expect(boosted200?.getChannelData(0)[1]).toBeCloseTo(0.4, 5);
+	});
+
 	it("aborts mid-render and disposes Input when the signal is aborted", async () => {
 		const controller = new AbortController();
 		const renderGate = deferred<void>();
@@ -320,6 +387,198 @@ describe("renderBrowserAudioMix", () => {
 		).rejects.toMatchObject({ name: "AbortError" });
 		expect(mediabunnyMock.inputInstances[0]?.dispose).toHaveBeenCalledOnce();
 	});
+
+	it("resamples 44.1 kHz sources to 48 kHz for Opus and prefers the highest sample rate across mixed tracks", async () => {
+		expect(
+			await resolveExportAudioSampleRate({
+				audioCodec: "opus",
+				outputChannels: 2,
+				trackSampleRates: [44_100],
+			}),
+		).toBe(48_000);
+		expect(
+			await resolveExportAudioSampleRate({
+				audioCodec: "aac",
+				outputChannels: 2,
+				trackSampleRates: [16_000, 48_000],
+			}),
+		).toBe(48_000);
+	});
+
+	it("duplicates channel 0 to 2-channel stereo for 5.1 surround tracks without extra surround channels", async () => {
+		mediabunnyMock.tracks = [
+			createAudioTrack("audio-0", {
+				channels: [
+					[0.5, 0.25],
+					[0.1, 0.1],
+					[0.1, 0.1],
+					[0.1, 0.1],
+					[0.1, 0.1],
+					[0.1, 0.1],
+				],
+				sampleRate: 10,
+			}),
+		];
+
+		const result = await renderBrowserAudioMix({
+			audioMix: createAudioMixForTracks(["audio-0"], {
+				channelMode: "duplicate-left-to-stereo",
+			}),
+			selection: { startUs: 0, endUs: 200_000 },
+			signal: new AbortController().signal,
+			source: new Blob(["media"]),
+		});
+
+		expect(result?.numberOfChannels).toBe(2);
+		expect(result?.getChannelData(0)[0]).toBeCloseTo(0.5, 5);
+		expect(result?.getChannelData(1)[0]).toBeCloseTo(0.5, 5);
+	});
+
+	it("streams bounded windows sequentially across a multi-window selection", async () => {
+		mediabunnyMock.tracks = [
+			createAudioTrack("audio-0", {
+				channels: [
+					[0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+					[0.6, 0.5, 0.4, 0.3, 0.2, 0.1],
+				],
+				sampleRate: 10,
+			}),
+		];
+
+		const fakeInput = {
+			getAudioTracks: async () => mediabunnyMock.tracks,
+		} as never;
+		const stream = await openBrowserAudioMixStream({
+			audioMix: createAudioMixForTracks(["audio-0"]),
+			input: fakeInput,
+			selection: { startUs: 0, endUs: 600_000 },
+			signal: new AbortController().signal,
+			windowSeconds: 0.2,
+		});
+
+		expect(stream?.windowCount).toBe(3);
+		const left: number[] = [];
+		let window = await stream?.readNextWindow();
+		while (window) {
+			left.push(...Array.from(window.audioBuffer.getChannelData(0)));
+			window = await stream?.readNextWindow();
+		}
+		await stream?.dispose();
+
+		expect(left.map((v) => Number(v.toFixed(2)))).toEqual([
+			0.1, 0.2, 0.3, 0.4, 0.5, 0.6,
+		]);
+	});
+});
+
+describe("canStreamCopySingleAudioTrack", () => {
+	function makeAudioPlan(
+		containerId: string,
+		audioCodec: string,
+	): ResolvedOutputPlan {
+		return {
+			audioCodec,
+			audioQuality: { kind: "preserve-source" },
+			container: {
+				fileExtension: `.${containerId}`,
+				id: containerId,
+				label: containerId.toUpperCase(),
+				mimeType: `audio/${containerId}`,
+			},
+			includedAudioTrackCount: 1,
+			videoCodec: null,
+			videoQuality: { kind: "preserve-source" },
+		};
+	}
+
+	it("allows stream copy for non-timestamped containers only when packets are continuous with no offset or gaps", async () => {
+		const continuousTrack = createAudioTrack("audio-0", {
+			channels: null,
+			codec: "mp3",
+			numberOfChannels: 2,
+			packets: [
+				{ duration: 0.5, timestamp: 0 },
+				{ duration: 0.5, timestamp: 0.5 },
+			],
+			sampleRate: 48_000,
+		});
+		const fakeInput = {
+			getAudioTracks: async () => [continuousTrack],
+		} as never;
+
+		const copied = await canStreamCopySingleAudioTrack({
+			audioMix: createAudioMixForTracks(["audio-0"]),
+			input: fakeInput,
+			resolvedOutput: makeAudioPlan("mp3", "mp3"),
+			selection: { endUs: 1_000_000, startUs: 0 },
+			signal: new AbortController().signal,
+		});
+		expect(copied).toBe(continuousTrack);
+
+		// Trimming mid-packet creates an offset relative to packet timestamp 0 -> bypass stream copy.
+		const bypassedMidPacket = await canStreamCopySingleAudioTrack({
+			audioMix: createAudioMixForTracks(["audio-0"]),
+			input: fakeInput,
+			resolvedOutput: makeAudioPlan("mp3", "mp3"),
+			selection: { endUs: 1_000_000, startUs: 250_000 },
+			signal: new AbortController().signal,
+		});
+		expect(bypassedMidPacket).toBeNull();
+	});
+
+	it("bypasses stream copy for wav/mp3/flac/adts when source offsets or packet gaps exist, while allowing timestamped m4a", async () => {
+		const offsetTrack = createAudioTrack("audio-0", {
+			channels: null,
+			codec: "aac",
+			numberOfChannels: 2,
+			packets: [
+				{ duration: 0.5, timestamp: 0.1 },
+				{ duration: 0.5, timestamp: 0.6 },
+			],
+			sampleRate: 48_000,
+		});
+		const gappedTrack = createAudioTrack("audio-0", {
+			channels: null,
+			codec: "pcm-s16",
+			numberOfChannels: 2,
+			packets: [
+				{ duration: 0.4, timestamp: 0 },
+				{ duration: 0.4, timestamp: 0.6 },
+			],
+			sampleRate: 48_000,
+		});
+
+		expect(
+			await canStreamCopySingleAudioTrack({
+				audioMix: createAudioMixForTracks(["audio-0"]),
+				input: { getAudioTracks: async () => [offsetTrack] } as never,
+				resolvedOutput: makeAudioPlan("adts", "aac"),
+				selection: { endUs: 1_000_000, startUs: 0 },
+				signal: new AbortController().signal,
+			}),
+		).toBeNull();
+
+		expect(
+			await canStreamCopySingleAudioTrack({
+				audioMix: createAudioMixForTracks(["audio-0"]),
+				input: { getAudioTracks: async () => [gappedTrack] } as never,
+				resolvedOutput: makeAudioPlan("wav", "pcm-s16"),
+				selection: { endUs: 1_000_000, startUs: 0 },
+				signal: new AbortController().signal,
+			}),
+		).toBeNull();
+
+		// Timestamped container (m4a) still permits stream copy when packets overlap the selection.
+		expect(
+			await canStreamCopySingleAudioTrack({
+				audioMix: createAudioMixForTracks(["audio-0"]),
+				input: { getAudioTracks: async () => [offsetTrack] } as never,
+				resolvedOutput: makeAudioPlan("m4a", "aac"),
+				selection: { endUs: 1_000_000, startUs: 0 },
+				signal: new AbortController().signal,
+			}),
+		).toBe(offsetTrack);
+	});
 });
 
 type MockAudioTrack = {
@@ -336,11 +595,13 @@ function createAudioTrack(
 	id: string,
 	{
 		channels,
+		codec = "aac",
 		numberOfChannels,
 		packets,
 		sampleRate,
 	}: {
 		channels: number[][] | null;
+		codec?: string;
 		numberOfChannels?: number;
 		packets?: Array<{ timestamp: number; duration: number }>;
 		sampleRate: number;
@@ -354,7 +615,7 @@ function createAudioTrack(
 		getNumberOfChannels: vi.fn<() => Promise<number>>(async () => channelCount),
 		getSampleRate: vi.fn<() => Promise<number>>(async () => sampleRate),
 		id,
-		getCodec: async () => "aac",
+		getCodec: async () => codec,
 		getPreRollDuration: async () => 0,
 		sample: channels
 			? createAudioSample({ channels, sampleRate, timestamp: 0 })

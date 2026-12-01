@@ -22,9 +22,12 @@ import {
 describe("editor-next session runtime gate", () => {
 	it("starts in unsupported-runtime when capabilities are missing and blocks import.started", () => {
 		const unsupportedRuntime = evaluateRuntimeSupport({
+			audioDecoder: true,
+			audioEncoder: true,
 			fileApi: true,
 			mediaSource: true,
 			objectUrl: true,
+			offlineAudioContext: true,
 			videoDecoder: false,
 			videoEncoder: false,
 		});
@@ -233,18 +236,34 @@ describe("editor-next session runtime gate", () => {
 			"use-left-as-mono",
 		);
 
-		const scaled = expectReady(
+		const boosted = expectReady(
 			editorSessionReducer(routed, {
 				trackId: "audio-1",
 				type: "audio.track.volume.set",
 				volumePercent: 142.4,
 			}),
 		);
-		// Volume is clamped to [0, 100]; 142.4 clamps to 100 (no-op from default 100).
-		expect(scaled).toBe(routed);
+		expect(boosted.audioMix.tracks["audio-1"]?.volumePercent).toBe(142);
+
+		const maxBoosted = expectReady(
+			editorSessionReducer(boosted, {
+				trackId: "audio-1",
+				type: "audio.track.volume.set",
+				volumePercent: 242.4,
+			}),
+		);
+		expect(maxBoosted.audioMix.tracks["audio-1"]?.volumePercent).toBe(200);
+		// Volume is clamped to [0, 200]; setting above 200 again is a no-op.
+		expect(
+			editorSessionReducer(maxBoosted, {
+				trackId: "audio-1",
+				type: "audio.track.volume.set",
+				volumePercent: 250,
+			}),
+		).toBe(maxBoosted);
 
 		const attenuated = expectReady(
-			editorSessionReducer(routed, {
+			editorSessionReducer(maxBoosted, {
 				trackId: "audio-1",
 				type: "audio.track.volume.set",
 				volumePercent: 45.6,
@@ -583,6 +602,36 @@ describe("editor-next session runtime gate", () => {
 			}),
 		).toBe(ready);
 	});
+
+	it("defaults audio-only Cut assets to the audio-only output profile", () => {
+		const audioOnlyAsset: ReadyMediaAsset = {
+			...readyAsset,
+			label: "voice.wav",
+			tracks: {
+				audio: [
+					{
+						channels: 2,
+						codec: "pcm-s16",
+						id: "audio-1",
+						kind: "audio",
+						sampleRate: 48_000,
+					},
+				],
+				video: [],
+			},
+		};
+		const ready = createReadySessionWithAsset(audioOnlyAsset);
+		expect(ready.outputSettings).toEqual(
+			createDefaultOutputSettings(audioOnlyAsset),
+		);
+		expect(ready.outputSettings.audioCodec).toEqual({
+			kind: "default-output-profile",
+		});
+		expect(ready.audioMix.tracks["audio-1"]).toMatchObject({
+			include: true,
+			volumePercent: 100,
+		});
+	});
 });
 
 function expectReady(state: EditorSessionState): ReadySession {
@@ -767,9 +816,12 @@ function reviewForSession(ready: ReadySession) {
 }
 
 const supportedRuntime = evaluateRuntimeSupport({
+	audioDecoder: true,
+	audioEncoder: true,
 	fileApi: true,
 	mediaSource: true,
 	objectUrl: true,
+	offlineAudioContext: true,
 	videoDecoder: true,
 	videoEncoder: true,
 });

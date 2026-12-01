@@ -9,6 +9,8 @@ import { memo, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { InlineEditableValue } from "@/components/ui/inline-editable-value";
 import {
+	DEFAULT_AUDIO_TRACK_VOLUME_PERCENT,
+	MAX_AUDIO_TRACK_VOLUME_PERCENT,
 	createDefaultAudioMix,
 	createDefaultAudioMixTrackDecision,
 	normalizeAudioTrackVolumePercent,
@@ -32,7 +34,7 @@ import type {
 import { usePreviewMeteringDisplay } from "../meters/preview-metering-provider";
 
 export type AudioPanelProps = {
-	asset: ReadyMediaAsset;
+	asset: Pick<ReadyMediaAsset, "tracks">;
 	audioEditingDisabled?: boolean;
 	audioMix?: AudioMix;
 	onAudioTrackChannelModeChange?: (
@@ -170,6 +172,16 @@ function AudioTrackStrip({
 	const volumePercent = normalizeAudioTrackVolumePercent(
 		decision.volumePercent,
 	);
+	const isBoosted = volumePercent > DEFAULT_AUDIO_TRACK_VOLUME_PERCENT;
+	const volumeDisabled =
+		audioEditingDisabled || !onAudioTrackVolumePercentChange;
+	const resetVolumeToUnity = () => {
+		if (volumeDisabled) return;
+		onAudioTrackVolumePercentChange?.(
+			track.id,
+			DEFAULT_AUDIO_TRACK_VOLUME_PERCENT,
+		);
+	};
 	const meterDisplay = createTrackMeterDisplay({
 		controlled: previewMeteringControlled,
 		excluded: !audioIncluded && !soloActive,
@@ -179,7 +191,7 @@ function AudioTrackStrip({
 	return (
 		<section
 			aria-label={`Audio track strip ${label}`}
-			className={`grid min-h-0 w-36 shrink-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-2 border-r border-workbench-border bg-workbench-lane px-2 py-2 ${
+			className={`grid min-h-0 w-40 shrink-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-2 border-r border-workbench-border bg-workbench-lane px-2 py-2 ${
 				meterDisplay.excluded ? "opacity-70" : ""
 			}`}
 			data-preview-meter-excluded={meterDisplay.excluded ? "true" : undefined}
@@ -195,15 +207,17 @@ function AudioTrackStrip({
 					{formatAudioTrackMeta(track)}
 				</div>
 			</div>
-			<div className="grid min-h-0 min-w-0 grid-cols-[2.25rem_4.25rem] justify-center gap-2">
-				<div className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] justify-items-center gap-1 rounded-sm border border-workbench-border bg-workbench-viewer px-1 py-2">
+			<div className="grid min-h-0 min-w-0 grid-cols-[2.75rem_4.25rem] justify-center gap-2">
+				<div className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] justify-items-center gap-1 rounded-sm border border-workbench-border bg-workbench-viewer px-1 py-1.5">
 					<InlineEditableValue
 						ariaLabel={`${label} track volume value`}
-						buttonClassName="px-0.5 text-center text-[10px]"
-						disabled={audioEditingDisabled || !onAudioTrackVolumePercentChange}
+						buttonClassName={`px-0.5 text-center text-[10px] whitespace-nowrap tabular-nums ${
+							isBoosted ? "font-medium text-workbench-selected" : ""
+						}`}
+						disabled={volumeDisabled}
 						displayValue={`${volumePercent}%`}
 						editValue={String(volumePercent)}
-						inputClassName="w-8 px-0.5 text-center text-[10px] text-foreground"
+						inputClassName="w-9 px-0.5 text-center text-[10px] text-foreground tabular-nums"
 						inputMode="numeric"
 						onCommit={(rawValue) => {
 							const trimmed = rawValue.trim().replace(/%$/, "").trim();
@@ -219,11 +233,11 @@ function AudioTrackStrip({
 							onAudioTrackVolumePercentChange
 								? {
 										coarseStep: 5,
-										defaultValue: 100,
+										defaultValue: DEFAULT_AUDIO_TRACK_VOLUME_PERCENT,
 										finePixelsPerStep: 10,
 										fineStep: 1,
 										formatValue: (value) => String(Math.round(value)),
-										max: 100,
+										max: MAX_AUDIO_TRACK_VOLUME_PERCENT,
 										min: 0,
 										onScrubChange: (nextVolume) => {
 											onAudioTrackVolumePercentChange(
@@ -244,23 +258,50 @@ function AudioTrackStrip({
 								: undefined
 						}
 					/>
-					<input
-						aria-label={`${label} track volume`}
-						aria-valuetext={`${volumePercent}%`}
-						className="h-full min-h-0 w-5 [accent-color:var(--workbench-border-strong)] [writing-mode:vertical-lr]"
-						disabled={audioEditingDisabled || !onAudioTrackVolumePercentChange}
-						max="100"
-						min="0"
-						onChange={(event) => {
-							onAudioTrackVolumePercentChange?.(
-								track.id,
-								Number.parseInt(event.currentTarget.value, 10),
-							);
-						}}
-						style={{ direction: "rtl" }}
-						type="range"
-						value={volumePercent}
-					/>
+					<div className="relative flex h-full min-h-0 w-full items-center justify-center">
+						<span
+							aria-hidden="true"
+							className={`pointer-events-none absolute inset-x-0.5 top-1/2 h-px -translate-y-1/2 ${
+								volumePercent === DEFAULT_AUDIO_TRACK_VOLUME_PERCENT
+									? "bg-workbench-selected"
+									: "bg-workbench-border-strong"
+							}`}
+							data-testid="track-volume-unity-detent"
+						/>
+						<input
+							aria-label={`${label} track volume`}
+							aria-valuetext={`${volumePercent}%`}
+							className="relative z-10 h-full min-h-0 w-5 [accent-color:var(--workbench-border-strong)] [writing-mode:vertical-lr]"
+							disabled={volumeDisabled}
+							max={MAX_AUDIO_TRACK_VOLUME_PERCENT}
+							min={0}
+							onChange={(event) => {
+								onAudioTrackVolumePercentChange?.(
+									track.id,
+									Number.parseInt(event.currentTarget.value, 10),
+								);
+							}}
+							onDoubleClick={resetVolumeToUnity}
+							style={{ direction: "rtl" }}
+							title="Double-click to reset to 100%"
+							type="range"
+							value={volumePercent}
+						/>
+					</div>
+					<button
+						aria-label={`Reset ${label} track volume to 100%`}
+						className={`rounded-sm px-1 py-0.5 font-mono text-[9px] leading-none tabular-nums transition-colors ${
+							volumePercent === DEFAULT_AUDIO_TRACK_VOLUME_PERCENT
+								? "text-muted-foreground/60"
+								: "text-workbench-selected hover:bg-workbench-hover"
+						} disabled:pointer-events-none disabled:opacity-50`}
+						disabled={volumeDisabled}
+						onClick={resetVolumeToUnity}
+						title="Reset to 100% unity"
+						type="button"
+					>
+						100%
+					</button>
 				</div>
 				<div className="min-h-0 min-w-0">
 					<PreviewLevelMeter

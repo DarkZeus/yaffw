@@ -11,6 +11,55 @@ import {
 beforeEach(() => localStorage.clear());
 
 describe("browser-local workbench layouts", () => {
+	it("remembers Edit docking separately from the Cut layout", () => {
+		const cut = createDefaultWorkbenchLayout();
+		workbenchTabsets(cut.root).find(
+			(group) => group.id === "inspector",
+		)!.selectedId = "audio";
+		saveWorkbenchLayout(cut);
+		const edit = createDefaultWorkbenchLayout(false, "timeline");
+		const groups = workbenchTabsets(edit.root);
+		const [timeline] = groups
+			.find((group) => group.id === "dock-selection")!
+			.tabs.splice(0);
+		groups.find((group) => group.id === "viewer")!.tabs.push(timeline);
+		saveWorkbenchLayout(edit, "timeline");
+		expect(
+			workbenchTabsets(readWorkbenchLayout(false, "timeline").root)
+				.find((group) => group.id === "viewer")
+				?.tabs.map((tab) => tab.title),
+		).toEqual(["Preview", "Timeline"]);
+		expect(
+			workbenchTabsets(readWorkbenchLayout().root).find(
+				(group) => group.id === "inspector",
+			)?.selectedId,
+		).toBe("audio");
+	});
+	it("remembers Audio docking separately with Transport above Timeline and Inspector/Files/Export tabs", () => {
+		const audio = createDefaultWorkbenchLayout(true, "audio-timeline");
+		const groups = workbenchTabsets(audio.root);
+		expect(groups.map((g) => g.tabs.map((t) => t.id))).toEqual([
+			["transport"],
+			["timeline"],
+			["inspector", "files", "export"],
+		]);
+		const inspector = groups.find((g) => g.id === "dock-inspector")!;
+		inspector.selectedId = "export";
+		saveWorkbenchLayout(audio, "audio-timeline");
+
+		const restored = readWorkbenchLayout(true, "audio-timeline");
+		expect(
+			workbenchTabsets(restored.root).find((g) => g.id === "dock-inspector")
+				?.selectedId,
+		).toBe("export");
+		// Cut layout remains unaffected
+		expect(
+			workbenchTabsets(readWorkbenchLayout().root).find(
+				(g) => g.id === "inspector",
+			)?.selectedId,
+		).toBeUndefined();
+	});
+
 	it("restores panel placement and selection with current panel definitions", () => {
 		const model = createDefaultWorkbenchLayout();
 		const groups = workbenchTabsets(model.root);

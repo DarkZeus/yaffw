@@ -229,9 +229,12 @@ function deferredExport() {
 }
 
 const supportedRuntime = evaluateRuntimeSupport({
+	audioDecoder: true,
+	audioEncoder: true,
 	fileApi: true,
 	mediaSource: true,
 	objectUrl: true,
+	offlineAudioContext: true,
 	videoDecoder: true,
 	videoEncoder: true,
 });
